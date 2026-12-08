@@ -1,0 +1,233 @@
+{
+ "generator": "markdown-it-py 4.3.0, mdit-py-plugins 0.7.0",
+ "examples": [
+  {
+   "markdown": "Text[^1].\n\n[^1]: One.\n",
+   "html": "<p>Text<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>One. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 1,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "A[^a] b[^b].\n\n[^b]: Bee.\n[^a]: Ay.\n",
+   "html": "<p>A<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup> b<sup class=\"footnote-ref\"><a href=\"#fn2\" id=\"fnref2\">[2]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>Ay. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n<li id=\"fn2\" class=\"footnote-item\"><p>Bee. <a href=\"#fnref2\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 2,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Twice[^x] and again[^x].\n\n[^x]: Note.\n",
+   "html": "<p>Twice<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup> and again<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1:1\">[1:1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>Note. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a> <a href=\"#fnref1:1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 3,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Long[^l].\n\n[^l]: First para.\n\n    Second para.\n",
+   "html": "<p>Long<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>First para.</p>\n<p>Second para. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 4,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Lazy[^z].\n\n[^z]: one\ntwo\n",
+   "html": "<p>Lazy<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>one\ntwo <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 5,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Unused.\n\n[^u]: Never cited.\n",
+   "html": "<p>Unused.</p>\n",
+   "example": 6,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Missing[^nope].\n",
+   "html": "<p>Missing[^nope].</p>\n",
+   "example": 7,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Case[^Note].\n\n[^note]: folded.\n",
+   "html": "<p>Case[^Note].</p>\n",
+   "example": 8,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "List[^c].\n\n[^c]: - x\n    - y\n",
+   "html": "<p>List<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><ul>\n<li>x</li>\n<li>y</li>\n</ul>\n <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></li>\n</ol>\n</section>\n",
+   "example": 9,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "In *emph[^e]*.\n\n[^e]: E.\n",
+   "html": "<p>In <em>emph<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup></em>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>E. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 10,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "Nested[^n].\n\n[^n]: See[^m].\n[^m]: M.\n",
+   "html": "<p>Nested<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>See<sup class=\"footnote-ref\"><a href=\"#fn2\" id=\"fnref2\">[2]</a></sup>. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n<li id=\"fn2\" class=\"footnote-item\"><p>M. <a href=\"#fnref2\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 11,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "[^q]: Defined first.\n\nThen used[^q].\n",
+   "html": "<p>Then used<sup class=\"footnote-ref\"><a href=\"#fn1\" id=\"fnref1\">[1]</a></sup>.</p>\n<hr class=\"footnotes-sep\" />\n<section class=\"footnotes\">\n<ol class=\"footnotes-list\">\n<li id=\"fn1\" class=\"footnote-item\"><p>Defined first. <a href=\"#fnref1\" class=\"footnote-backref\">↩︎</a></p>\n</li>\n</ol>\n</section>\n",
+   "example": 12,
+   "section": "Footnotes"
+  },
+  {
+   "markdown": "- [ ] a\n- [x] b\n",
+   "html": "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> a</li>\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" checked=\"checked\" disabled=\"disabled\" type=\"checkbox\"> b</li>\n</ul>\n",
+   "example": 13,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- [X] upper\n",
+   "html": "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" checked=\"checked\" disabled=\"disabled\" type=\"checkbox\"> upper</li>\n</ul>\n",
+   "example": 14,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "* [ ] star\n",
+   "html": "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> star</li>\n</ul>\n",
+   "example": 15,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "1. [x] ordered\n2. [ ] two\n",
+   "html": "<ol class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" checked=\"checked\" disabled=\"disabled\" type=\"checkbox\"> ordered</li>\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> two</li>\n</ol>\n",
+   "example": 16,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- [x] a\n  - [ ] b\n",
+   "html": "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" checked=\"checked\" disabled=\"disabled\" type=\"checkbox\"> a\n<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> b</li>\n</ul>\n</li>\n</ul>\n",
+   "example": 17,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- [ ] a\n\n- [x] b\n",
+   "html": "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\">\n<p><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> a</p>\n</li>\n<li class=\"task-list-item\">\n<p><input class=\"task-list-item-checkbox\" checked=\"checked\" disabled=\"disabled\" type=\"checkbox\"> b</p>\n</li>\n</ul>\n",
+   "example": 18,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- [ ]no space\n",
+   "html": "<ul>\n<li>[ ]no space</li>\n</ul>\n",
+   "example": 19,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- [y] other\n",
+   "html": "<ul>\n<li>[y] other</li>\n</ul>\n",
+   "example": 20,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- [ ] *emph* text\n",
+   "html": "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> <em>emph</em> text</li>\n</ul>\n",
+   "example": 21,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "- plain\n- [ ] mixed\n",
+   "html": "<ul class=\"contains-task-list\">\n<li>plain</li>\n<li class=\"task-list-item\"><input class=\"task-list-item-checkbox\" disabled=\"disabled\" type=\"checkbox\"> mixed</li>\n</ul>\n",
+   "example": 22,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "[ ] not in a list\n",
+   "html": "<p>[ ] not in a list</p>\n",
+   "example": 23,
+   "section": "Task lists"
+  },
+  {
+   "markdown": "see www.commonmark.org here\n",
+   "html": "<p>see <a href=\"http://www.commonmark.org\">www.commonmark.org</a> here</p>\n",
+   "example": 24,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "https://example.com/path?q=1 ok\n",
+   "html": "<p><a href=\"https://example.com/path?q=1\">https://example.com/path?q=1</a> ok</p>\n",
+   "example": 25,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "(http://a.example.com/x)\n",
+   "html": "<p>(<a href=\"http://a.example.com/x\">http://a.example.com/x</a>)</p>\n",
+   "example": 26,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "mail foo@bar.baz now\n",
+   "html": "<p>mail foo@bar.baz now</p>\n",
+   "example": 27,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "end www.example.com.\n",
+   "html": "<p>end <a href=\"http://www.example.com\">www.example.com</a>.</p>\n",
+   "example": 28,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "`www.code.org` stays\n",
+   "html": "<p><code>www.code.org</code> stays</p>\n",
+   "example": 29,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "[www.inlink.org](http://x)\n",
+   "html": "<p><a href=\"http://x\">www.inlink.org</a></p>\n",
+   "example": 30,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "*www.emph.org*\n",
+   "html": "<p><em><a href=\"http://www.emph.org\">www.emph.org</a></em></p>\n",
+   "example": 31,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "http://a.b/c_(d)\n",
+   "html": "<p><a href=\"http://a.b/c_(d)\">http://a.b/c_(d)</a></p>\n",
+   "example": 32,
+   "section": "Autolinks"
+  },
+  {
+   "markdown": "| a | b |\n| --- | :-: |\n| 1 | 2 |\n",
+   "html": "<table>\n<thead>\n<tr>\n<th>a</th>\n<th style=\"text-align:center\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td style=\"text-align:center\">2</td>\n</tr>\n</tbody>\n</table>\n",
+   "example": 33,
+   "section": "Tables"
+  },
+  {
+   "markdown": "a | b\n--|--\n1 | 2 | 3\n",
+   "html": "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n",
+   "example": 34,
+   "section": "Tables"
+  },
+  {
+   "markdown": "| x |\n|---|\n| `y \\| z` |\n",
+   "html": "<table>\n<thead>\n<tr>\n<th>x</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code>y | z</code></td>\n</tr>\n</tbody>\n</table>\n",
+   "example": 35,
+   "section": "Tables"
+  },
+  {
+   "markdown": "~~gone~~ text\n",
+   "html": "<p><s>gone</s> text</p>\n",
+   "example": 36,
+   "section": "Strikethrough"
+  },
+  {
+   "markdown": "~one~ tilde\n",
+   "html": "<p>~one~ tilde</p>\n",
+   "example": 37,
+   "section": "Strikethrough"
+  },
+  {
+   "markdown": "x ~~~three~~~\n",
+   "html": "<p>x ~<s>three</s>~</p>\n",
+   "example": 38,
+   "section": "Strikethrough"
+  }
+ ]
+}

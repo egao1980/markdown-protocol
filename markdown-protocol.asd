@@ -6,19 +6,27 @@
   :serial t
   :pathname "src"
   :components ((:file "package")
+               (:file "entities")
+               (:file "util")
                (:file "inline")
+               (:file "autolink")
                (:file "block")
-               (:file "markdown"))
+               (:file "markdown")
+               (:file "writer"))
   :in-order-to ((test-op (test-op "markdown-protocol/tests"))))
 
 (defsystem "markdown-protocol/tests"
-  :depends-on ("markdown-protocol" "rove")
+  :depends-on ("markdown-protocol" "rove" "json-protocol" "json-backend-jzon"
+               "encoding-protocol")
   :pathname "tests"
   :serial t
   :components ((:file "package")
+               (:file "spec-html")
                (:file "block-test")
                (:file "inline-test")
-               (:file "document-test"))
+               (:file "document-test")
+               (:file "feature-test")
+               (:file "spec-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

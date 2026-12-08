@@ -1,330 +1,541 @@
 (in-package #:markdown-protocol)
 
-;;; ------------------------------------------------------------------
-;;; Inline parser (the INLINES rules in markdown.lisp's header).
-;;;
-;;; One left-to-right scan fills an adjustable vector with strings, finished
-;;; inline nodes (lists), DELIM runs (* _ ~~) and BRACKETs ([ and ![). Code
-;;; spans, escapes and autolinks are resolved during the scan; links and
-;;; images when their "](" tail parses; emphasis by %PROCESS-EMPHASIS
-;;; (CommonMark §6.3) over the delimiters above a bottom index (the
-;;; bracket, or the start). A link deactivates the link brackets before it
-;;; (no links in links); an image deactivates nothing, so an image may sit
-;;; inside a link and a link inside an image's alt text.
+;;; Inline parser: CommonMark §6 (commonmark.js shape). Inlines are built as
+;;; a mutable tree (INL), emphasis is resolved with the delimiter stack, then
+;;; the tree becomes the plain-list AST.
 
-(defstruct (delim (:constructor make-delim (char count can-open can-close
-                                            &aux (orig count))))
-  char count orig can-open can-close)
+(defstruct (inl (:constructor %inl (type &optional text)))
+  type text dest title label n checked
+  parent prev next first last)
 
-(defstruct (bracket (:constructor make-bracket (&optional image)))
-  (active t)
-  (image nil))
+(defun %append-child (parent child)
+  (setf (inl-parent child) parent (inl-next child) nil (inl-prev child) (inl-last parent))
+  (if (inl-last parent)
+      (setf (inl-next (inl-last parent)) child)
+      (setf (inl-first parent) child))
+  (setf (inl-last parent) child))
 
-(declaim (inline %ws-p))
-(defun %ws-p (ch)
-  (member ch '(#\Space #\Tab #\Newline #\Return #\Page #.(code-char #xA0))))
+(defun %inl-unlink (n)
+  (let ((p (inl-parent n)))
+    (if (inl-prev n) (setf (inl-next (inl-prev n)) (inl-next n)) (when p (setf (inl-first p) (inl-next n))))
+    (if (inl-next n) (setf (inl-prev (inl-next n)) (inl-prev n)) (when p (setf (inl-last p) (inl-prev n))))
+    (setf (inl-parent n) nil (inl-prev n) nil (inl-next n) nil)))
 
-(defun %punct-p (ch)
-  "Unicode-ish punctuation: a graphic character that is neither alphanumeric
-nor whitespace."
-  (and (graphic-char-p ch) (not (alphanumericp ch)) (not (%ws-p ch))))
+(defun %insert-after (n sibling)
+  (%inl-unlink sibling)
+  (let ((next (inl-next n)) (p (inl-parent n)))
+    (setf (inl-next sibling) next (inl-prev sibling) n (inl-next n) sibling (inl-parent sibling) p)
+    (if next (setf (inl-prev next) sibling) (setf (inl-last p) sibling))))
 
-(defun %ascii-punct-p (ch)
-  (and (< (char-code ch) 128) (graphic-char-p ch) (not (alphanumericp ch))
-       (char/= ch #\Space)))
+(defstruct (delim (:constructor %delim))
+  cc num orig node prev next can-open can-close)
 
-(defun %flanking (prev next)
-  "Left- and right-flanking of a delimiter run between PREV and NEXT (chars,
-NIL at the ends of the text = whitespace). → (values left right)."
-  (let ((pw (or (null prev) (%ws-p prev)))
-        (nw (or (null next) (%ws-p next)))
-        (pp (and prev (%punct-p prev)))
-        (np (and next (%punct-p next))))
-    (values (and (not nw) (or (not np) pw pp))
-            (and (not pw) (or (not pp) nw np)))))
+(defstruct (bracket (:constructor %bracket))
+  node prev prev-delim index image (active t) bracket-after)
 
-(defun %merge-inlines (items)
-  "ITEMS (strings and nodes) with adjacent strings merged and empty strings
-dropped."
-  (let ((out '()))
-    (dolist (x items (nreverse out))
-      (cond ((and (stringp x) (zerop (length x))))
-            ((and (stringp x) (stringp (first out)))
-             (setf (first out) (concatenate 'string (first out) x)))
-            (t (push x out))))))
+(defvar *subject* "")
+(defvar *pos* 0)
+(defvar *delims* nil)
+(defvar *brackets* nil)
+(defvar *block* nil)
 
-(defun %element-inline (x)
-  (cond ((delim-p x) (make-string (delim-count x) :initial-element (delim-char x)))
-        ((bracket-p x) (if (bracket-image x) "![" "["))
-        (t x)))
+(defun %ipeek (&optional (i *pos*)) (and (< i (length *subject*)) (char *subject* i)))
 
-(defun %finalize (v from to)
-  "Elements FROM..TO of V as inlines: leftover delimiters and brackets as
-text, strings merged."
-  (%merge-inlines (loop for i from from below to collect (%element-inline (aref v i)))))
+(defun %text (s) (%append-child *block* (%inl :text s)))
 
-(defun %splice (v start end &optional (items '()))
-  "Replace V[START, END) by ITEMS, in place."
-  (let* ((tail (coerce (subseq v end) 'list))
-         (new (append items tail)))
-    (setf (fill-pointer v) start)
-    (dolist (x new) (vector-push-extend x v))
-    v))
+;;; Scanners over S from I → end index or NIL
 
-(defun %rule-of-3-p (opener closer)
-  "True when the multiple-of-3 rule forbids OPENER matching CLOSER."
-  (and (or (delim-can-close opener) (delim-can-open closer))
-       (zerop (mod (+ (delim-orig opener) (delim-orig closer)) 3))
-       (not (and (zerop (mod (delim-orig opener) 3))
-                 (zerop (mod (delim-orig closer) 3))))))
+(defun %skip-ws (s i &optional (one-newline t))
+  "I past spaces/tabs and (when ONE-NEWLINE) at most one line ending."
+  (let ((n (length s)) (nl nil))
+    (loop while (< i n)
+          do (let ((c (char s i)))
+               (cond ((space-or-tab-p c) (incf i))
+                     ((and one-newline (char= c #\Newline) (not nl)) (setf nl t) (incf i))
+                     (t (return)))))
+    i))
 
-(defun %process-emphasis (v bottom)
-  "Resolve emphasis among the delimiters of V above index BOTTOM."
-  (let ((ci (1+ bottom)))
-    (loop
-      (setf ci (position-if (lambda (x) (and (delim-p x) (delim-can-close x))) v :start ci))
-      (unless ci (return))
-      (let* ((c (aref v ci))
-             (oi (loop for i from (1- ci) above bottom
-                       for o = (aref v i)
-                       when (and (delim-p o) (delim-can-open o)
-                                 (char= (delim-char o) (delim-char c))
-                                 (not (%rule-of-3-p o c)))
-                         return i)))
-        (if (null oi)
-            (progn
-              (unless (delim-can-open c)
-                (setf (aref v ci) (%element-inline c)))
-              (incf ci))
-            (let* ((o (aref v oi))
-                   (use (if (or (char= (delim-char c) #\~)
-                                (and (>= (delim-count o) 2) (>= (delim-count c) 2)))
-                            2 1))
-                   (kind (cond ((char= (delim-char c) #\~) :strike)
-                               ((= use 2) :strong)
-                               (t :emph))))
-              (%splice v (1+ oi) ci (list (list kind (%finalize v (1+ oi) ci))))
-              (setf ci (+ oi 2))
-              (decf (delim-count o) use)
-              (decf (delim-count c) use)
-              (when (zerop (delim-count o))
-                (%splice v oi (1+ oi))
-                (decf ci))
-              (when (zerop (delim-count c))
-                (%splice v ci (1+ ci)))))))))
-
-;;; Link tails and autolinks
-
-(defun %skip-ws (s i n)
-  (loop while (and (< i n) (%ws-p (char s i))) do (incf i))
+(defun %html-ws-end (s i)
+  (loop while (and (< i (length s)) (whitespace-char-p (char s i))) do (incf i))
   i)
 
-(defun %parse-link-tail (s i n)
-  "S[I] should be the char after \"]\". → (values url end) for an inline
-link tail \"(dest title)\", END after the \")\"; NIL when there is none."
-  (unless (and (< i n) (char= (char s i) #\())
-    (return-from %parse-link-tail nil))
-  (let ((j (%skip-ws s (1+ i) n))
-        (url (make-string-output-stream)))
-    (cond
-      ((and (< j n) (char= (char s j) #\<))
-       (incf j)
-       (loop
-         (when (>= j n) (return-from %parse-link-tail nil))
-         (let ((ch (char s j)))
-           (cond ((char= ch #\>) (incf j) (return))
-                 ((member ch '(#\< #\Newline)) (return-from %parse-link-tail nil))
-                 ((and (char= ch #\\) (< (1+ j) n) (%ascii-punct-p (char s (1+ j))))
-                  (write-char (char s (1+ j)) url) (incf j 2))
-                 (t (write-char ch url) (incf j))))))
-      (t
-       (let ((depth 0))
-         (loop
-           (when (>= j n) (return))
-           (let ((ch (char s j)))
-             (cond ((or (%ws-p ch) (< (char-code ch) 32)) (return))
-                   ((and (char= ch #\\) (< (1+ j) n) (%ascii-punct-p (char s (1+ j))))
-                    (write-char (char s (1+ j)) url) (incf j 2))
-                   ((char= ch #\() (incf depth) (write-char ch url) (incf j))
-                   ((char= ch #\))
-                    (when (zerop depth) (return))
-                    (decf depth) (write-char ch url) (incf j))
-                   (t (write-char ch url) (incf j)))))
-         (unless (zerop depth) (return-from %parse-link-tail nil)))))
-    (let ((k (%skip-ws s j n)))
-      ;; optional title, after at least one whitespace
-      (when (and (> k j) (< k n) (member (char s k) '(#\" #\' #\()))
-        (let ((close (if (char= (char s k) #\() #\) (char s k)))
-              (m (1+ k)))
-          (loop
-            (when (>= m n) (return-from %parse-link-tail nil))
-            (let ((ch (char s m)))
-              (cond ((char= ch close) (incf m) (return))
-                    ((and (char= ch #\\) (< (1+ m) n)) (incf m 2))
-                    (t (incf m)))))
-          (setf k (%skip-ws s m n))))
-      (if (and (< k n) (char= (char s k) #\)))
-          (values (get-output-stream-string url) (1+ k))
-          nil))))
+(defun %tag-name-end (s i)
+  (when (ascii-letter-p (%char-at s i))
+    (or (position-if-not (lambda (c) (or (ascii-alnum-p c) (char= c #\-))) s :start i)
+        (length s))))
 
-(defun %parse-autolink (s i n)
-  "S[I] is \"<\". → (values url end) for <scheme:…>, else NIL."
-  (let ((j (1+ i)))
-    (unless (and (< j n) (alpha-char-p (char s j)) (< (char-code (char s j)) 128))
-      (return-from %parse-autolink nil))
-    (let ((scheme-start j))
-      (incf j)
-      (loop while (and (< j n)
-                       (let ((ch (char s j)))
-                         (and (< (char-code ch) 128)
-                              (or (alphanumericp ch) (member ch '(#\+ #\. #\-))))))
-            do (incf j))
-      (unless (and (<= 2 (- j scheme-start) 32) (< j n) (char= (char s j) #\:))
-        (return-from %parse-autolink nil))
-      (loop
-        (when (>= j n) (return-from %parse-autolink nil))
-        (let ((ch (char s j)))
-          (cond ((char= ch #\>)
-                 (return (values (subseq s (1+ i) j) (1+ j))))
-                ((or (char= ch #\<) (%ws-p ch) (< (char-code ch) 32))
-                 (return-from %parse-autolink nil))
-                (t (incf j))))))))
+(defun match-open-tag (s i)
+  (when (eql (%char-at s i) #\<)
+    (let ((j (%tag-name-end s (1+ i))) (n (length s)))
+      (when j
+        (loop
+          (let ((k (%html-ws-end s j)))
+            (if (and (> k j)
+                     (let ((c (%char-at s k))) (and c (or (ascii-letter-p c) (find c "_:")))))
+                ;; attribute
+                (let* ((e (or (position-if-not (lambda (c) (or (ascii-alnum-p c) (find c "_.:-"))) s :start k) n))
+                       (v (%html-ws-end s e)))
+                  (if (eql (%char-at s v) #\=)
+                      (let* ((w (%html-ws-end s (1+ v))) (q (%char-at s w)))
+                        (cond ((member q '(#\" #\'))
+                               (let ((close (position q s :start (1+ w))))
+                                 (unless close (return nil))
+                                 (setf j (1+ close))))
+                              ((and q (not (find q "\"'=<>`")) (> (char-code q) 32))
+                               (setf j (or (position-if (lambda (c) (or (find c "\"'=<>`") (<= (char-code c) 32)))
+                                                        s :start w)
+                                           n)))
+                              (t (return nil))))
+                      (setf j e)))
+                (progn
+                  (setf j k)
+                  (when (eql (%char-at s j) #\/) (incf j))
+                  (return (and (eql (%char-at s j) #\>) (1+ j)))))))))))
 
-(defun %code-span-content (raw)
-  (let ((c (substitute #\Space #\Newline raw)))
-    (if (and (>= (length c) 2)
-             (char= (char c 0) #\Space)
-             (char= (char c (1- (length c))) #\Space)
-             (notevery (lambda (ch) (char= ch #\Space)) c))
-        (subseq c 1 (1- (length c)))
-        c)))
+(defun match-closing-tag (s i)
+  (when (and (eql (%char-at s i) #\<) (eql (%char-at s (1+ i)) #\/))
+    (let ((j (%tag-name-end s (+ i 2))))
+      (when j
+        (let ((k (%html-ws-end s j)))
+          (and (eql (%char-at s k) #\>) (1+ k)))))))
 
-(defun %run-length (s i n ch)
-  (let ((j i))
-    (loop while (and (< j n) (char= (char s j) ch)) do (incf j))
-    (- j i)))
+(defun %match-html-inline (s i)
+  "End of raw inline HTML at S[I], or NIL."
+  (flet ((upto (needle start) (let ((p (search needle s :start2 start))) (and p (+ p (length needle))))))
+    (cond ((%prefix-ci-p "<!-->" s i) (+ i 5))
+          ((%prefix-ci-p "<!--->" s i) (+ i 6))
+          ((%prefix-ci-p "<!--" s i) (upto "-->" (+ i 4)))
+          ((%prefix-ci-p "<?" s i) (upto "?>" (+ i 2)))
+          ((%prefix-ci-p "<![CDATA[" s i) (upto "]]>" (+ i 9)))
+          ((and (%prefix-ci-p "<!" s i) (ascii-letter-p (%char-at s (+ i 2))))
+           (let ((p (position #\> s :start i))) (and p (1+ p))))
+          (t (or (match-open-tag s i) (match-closing-tag s i))))))
 
-(defun %find-backtick-run (s start n len)
-  "Index of the next run of exactly LEN backticks at or after START, or NIL."
-  (let ((j start))
+(defun %match-autolink (s i)
+  "<scheme:…> at S[I] → (values url end)."
+  (when (eql (%char-at s i) #\<)
+    (let* ((j (1+ i))
+           (e (or (position-if-not (lambda (c) (or (ascii-alnum-p c) (find c "+.-"))) s :start j) (length s))))
+      (when (and (ascii-letter-p (%char-at s j)) (<= 2 (- e j) 32) (eql (%char-at s e) #\:))
+        (let ((close (position-if (lambda (c) (or (char= c #\<) (char= c #\>) (<= (char-code c) 32)))
+                                  s :start (1+ e))))
+          (when (and close (char= (char s close) #\>))
+            (values (subseq s j close) (1+ close))))))))
+
+(defun %email-local-char-p (c) (or (ascii-alnum-p c) (find c ".!#$%&'*+/=?^_`{|}~-")))
+
+(defun %match-domain (s i)
+  "End of a domain (labels of [A-Za-z0-9-], 1–63, not starting/ending with -)."
+  (let ((j i) (end nil))
     (loop
-      (setf j (position #\` s :start j))
-      (unless j (return nil))
-      (let ((k (%run-length s j n #\`)))
-        (when (= k len) (return j))
-        (incf j k)))))
+      (let ((e (or (position-if-not (lambda (c) (or (ascii-alnum-p c) (char= c #\-))) s :start j) (length s))))
+        (unless (and (< j e) (<= (- e j) 63) (ascii-alnum-p (char s j)) (ascii-alnum-p (char s (1- e))))
+          (return end))
+        (setf end e)
+        (if (and (eql (%char-at s e) #\.) (ascii-alnum-p (%char-at s (1+ e))))
+            (setf j (1+ e))
+            (return end))))))
 
-;;; The scan
+(defun %match-email-autolink (s i)
+  (when (eql (%char-at s i) #\<)
+    (let ((at (or (position-if-not #'%email-local-char-p s :start (1+ i)) (length s))))
+      (when (and (> at (1+ i)) (eql (%char-at s at) #\@))
+        (let ((e (%match-domain s (1+ at))))
+          (when (and e (eql (%char-at s e) #\>))
+            (values (subseq s (1+ i) e) (1+ e))))))))
 
-(defun %parse-inlines (s)
-  "STRING → a list of inlines (see PARSE-MARKDOWN)."
-  (let* ((n (length s))
-         (v (make-array 16 :adjustable t :fill-pointer 0))
-         (text (make-array 16 :element-type 'character :adjustable t :fill-pointer 0))
-         (i 0))
-    (labels ((flush ()
-               (when (plusp (length text))
-                 (vector-push-extend (coerce text 'simple-string) v)
-                 (setf (fill-pointer text) 0)))
-             (emit (x) (flush) (vector-push-extend x v))
-             (add-char (ch) (vector-push-extend ch text))
-             (add-string (str) (loop for ch across str do (add-char ch)))
-             (trailing-spaces ()
-               ;; Trim the spaces before a newline from the pending text.
-               (let ((k 0))
-                 (loop while (and (plusp (fill-pointer text))
-                                  (char= (char text (1- (fill-pointer text))) #\Space))
-                       do (decf (fill-pointer text)) (incf k))
-                 k)))
-      (loop while (< i n)
-            do (let ((ch (char s i)))
-                 (cond
-                   ;; backslash
-                   ((char= ch #\\)
-                    (cond ((and (< (1+ i) n) (char= (char s (1+ i)) #\Newline))
-                           (trailing-spaces)
-                           (emit (list :hard-break))
-                           (setf i (%skip-spaces s (+ i 2) n)))
-                          ((and (< (1+ i) n) (%ascii-punct-p (char s (1+ i))))
-                           (add-char (char s (1+ i)))
-                           (incf i 2))
-                          (t (add-char ch) (incf i))))
-                   ;; code span
-                   ((char= ch #\`)
-                    (let* ((len (%run-length s i n #\`))
-                           (close (%find-backtick-run s (+ i len) n len)))
-                      (if close
-                          (progn (emit (list :code (%code-span-content
-                                                    (subseq s (+ i len) close))))
-                                 (setf i (+ close len)))
-                          (progn (add-string (subseq s i (+ i len)))
-                                 (incf i len)))))
-                   ;; emphasis delimiters
-                   ((member ch '(#\* #\_ #\~))
-                    (let* ((len (%run-length s i n ch))
-                           (prev (and (> i 0) (char s (1- i))))
-                           (next (and (< (+ i len) n) (char s (+ i len)))))
-                      (multiple-value-bind (left right) (%flanking prev next)
-                        (multiple-value-bind (open close)
-                            (if (char= ch #\_)
-                                (values (and left (or (not right) (and prev (%punct-p prev))))
-                                        (and right (or (not left) (and next (%punct-p next)))))
-                                (values left right))
-                          (if (and (or open close) (or (char/= ch #\~) (= len 2)))
-                              (emit (make-delim ch len open close))
-                              (add-string (subseq s i (+ i len))))))
-                      (incf i len)))
-                   ;; links and images
-                   ((and (char= ch #\!) (< (1+ i) n) (char= (char s (1+ i)) #\[))
-                    (emit (make-bracket t))
-                    (incf i 2))
-                   ((char= ch #\[)
-                    (emit (make-bracket))
-                    (incf i))
-                   ((char= ch #\])
-                    (flush)
-                    (let* ((bi (position-if #'bracket-p v :from-end t))
-                           (b (and bi (aref v bi))))
-                      (cond
-                        ((null bi) (add-char ch) (incf i))
-                        ((not (bracket-active b))
-                         (setf (aref v bi) (%element-inline b))
-                         (add-char ch) (incf i))
-                        (t
-                         (multiple-value-bind (url end) (%parse-link-tail s (1+ i) n)
-                           (if url
-                               (let ((image (bracket-image b)))
-                                 (%process-emphasis v bi)
-                                 (let ((node (list (if image :image :link) url
-                                                   (%finalize v (1+ bi) (length v)))))
-                                   (setf (fill-pointer v) bi)
-                                   (unless image
-                                     (loop for x across v
-                                           when (and (bracket-p x) (not (bracket-image x)))
-                                             do (setf (bracket-active x) nil)))
-                                   (vector-push-extend node v))
-                                 (setf i end))
-                               (progn
-                                 (setf (aref v bi) (%element-inline b))
-                                 (add-char ch)
-                                 (incf i))))))))
-                   ;; autolinks
-                   ((char= ch #\<)
-                    (multiple-value-bind (url end) (%parse-autolink s i n)
-                      (if url
-                          (progn (emit (list :link url (list url)))
-                                 (setf i end))
-                          (progn (add-char ch) (incf i)))))
-                   ;; line breaks
-                   ((char= ch #\Newline)
-                    (let ((spaces (trailing-spaces)))
-                      (emit (if (>= spaces 2) (list :hard-break) (list :soft-break)))
-                      (setf i (%skip-spaces s (1+ i) n))))
-                   (t (add-char ch) (incf i)))))
+;;; Links: destination, title, label
+
+(defun %parse-destination (s i)
+  "→ (values destination end) or NIL."
+  (let ((n (length s)))
+    (if (eql (%char-at s i) #\<)
+        (let ((j (1+ i)))
+          (loop while (< j n)
+                do (let ((c (char s j)))
+                     (cond ((char= c #\>) (return-from %parse-destination
+                                            (values (unescape-string (subseq s (1+ i) j)) (1+ j))))
+                           ((or (char= c #\<) (char= c #\Newline)) (return-from %parse-destination nil))
+                           ((and (char= c #\\) (< (1+ j) n) (ascii-punctuation-p (char s (1+ j)))) (incf j 2))
+                           (t (incf j)))))
+          nil)
+        (let ((j i) (parens 0))
+          (loop while (< j n)
+                do (let ((c (char s j)))
+                     (cond ((and (char= c #\\) (< (1+ j) n) (ascii-punctuation-p (char s (1+ j)))) (incf j 2))
+                           ((char= c #\() (incf parens) (incf j))
+                           ((char= c #\)) (if (< parens 1) (return) (progn (decf parens) (incf j))))
+                           ((or (whitespace-char-p c) (< (char-code c) 32) (= (char-code c) 127)) (return))
+                           (t (incf j)))))
+          (when (and (= j i) (not (eql (%char-at s j) #\)))) (return-from %parse-destination nil))
+          (when (/= parens 0) (return-from %parse-destination nil))
+          (values (unescape-string (subseq s i j)) j)))))
+
+(defun %parse-title (s i)
+  "→ (values title end) or NIL."
+  (let* ((open (%char-at s i))
+         (close (case open (#\" #\") (#\' #\') (#\( #\)))))
+    (when close
+      (let ((j (1+ i)) (n (length s)))
+        (loop while (< j n)
+              do (let ((c (char s j)))
+                   (cond ((char= c close) (return-from %parse-title
+                                            (values (unescape-string (subseq s (1+ i) j)) (1+ j))))
+                         ((and (char= open #\() (char= c #\()) (return-from %parse-title nil))
+                         ((and (char= c #\\) (< (1+ j) n)) (incf j 2))
+                         (t (incf j)))))
+        nil))))
+
+(defun %parse-label (s i)
+  "Length of a link label [..] at S[I] (≤ 999 chars inside), else 0."
+  (if (not (eql (%char-at s i) #\[))
+      0
+      (let ((j (1+ i)) (n (length s)))
+        (loop while (and (< j n) (<= (- j i) 1000))
+              do (let ((c (char s j)))
+                   (cond ((char= c #\]) (return-from %parse-label (1+ (- j i))))
+                         ((char= c #\[) (return-from %parse-label 0))
+                         ((and (char= c #\\) (< (1+ j) n)) (incf j 2))
+                         (t (incf j)))))
+        0)))
+
+(defun %line-end-after-spaces (s i)
+  "End index when S[I..] is spaces/tabs then a newline or the end, else NIL."
+  (let ((j i) (n (length s)))
+    (loop while (and (< j n) (space-or-tab-p (char s j))) do (incf j))
+    (cond ((>= j n) j)
+          ((char= (char s j) #\Newline) (1+ j)))))
+
+(defun parse-reference (s)
+  "A link reference definition at the start of S: record it in *REFMAP* (first
+wins) → the characters consumed, or 0."
+  (let ((k (%parse-label s 0)))
+    (when (or (zerop k) (not (eql (%char-at s k) #\:))) (return-from parse-reference 0))
+    (let ((raw (subseq s 1 (1- k))))
+      (when (and (ext-p :footnote) (plusp (length raw)) (char= (char raw 0) #\^))
+        (return-from parse-reference 0))
+      (multiple-value-bind (dest j) (%parse-destination s (%skip-ws s (1+ k)))
+        (unless dest (return-from parse-reference 0))
+        (let* ((before-title j)
+               (tstart (%skip-ws s j))
+               (title nil) (end nil))
+          (when (> tstart before-title)
+            (multiple-value-bind (tt te) (%parse-title s tstart)
+              (when tt
+                (let ((e (%line-end-after-spaces s te)))
+                  (when e (setf title tt end e))))))
+          (unless end
+            (setf end (%line-end-after-spaces s before-title)))
+          (unless end (return-from parse-reference 0))
+          (let ((norm (normalize-label raw)))
+            (when (zerop (length norm)) (return-from parse-reference 0))
+            (unless (nth-value 1 (gethash norm *refmap*))
+              (setf (gethash norm *refmap*) (cons dest title)))
+            end))))))
+
+;;; Delimiters
+
+(defun %scan-delims (cc)
+  (let* ((start *pos*)
+         (num (%match-run *subject* start cc))
+         (before (if (zerop start) #\Newline (char *subject* (1- start))))
+         (after (or (%ipeek (+ start num)) #\Newline))
+         (after-ws (unicode-whitespace-p after))
+         (after-p (unicode-punctuation-p after))
+         (before-ws (unicode-whitespace-p before))
+         (before-p (unicode-punctuation-p before))
+         (left (and (not after-ws) (or (not after-p) before-ws before-p)))
+         (right (and (not before-ws) (or (not before-p) after-ws after-p))))
+    (if (char= cc #\_)
+        (values num (and left (or (not right) before-p)) (and right (or (not left) after-p)))
+        (values num left right))))
+
+(defun %handle-delim (cc)
+  (multiple-value-bind (num can-open can-close) (%scan-delims cc)
+    (let ((node (%inl :text (subseq *subject* *pos* (+ *pos* num)))))
+      (incf *pos* num)
+      (%append-child *block* node)
+      (when (and (char= cc #\~) (> num 2))
+        (setf can-open nil can-close nil))
+      (when (or can-open can-close)
+        (let ((d (%delim :cc cc :num num :orig num :node node :prev *delims*
+                         :can-open can-open :can-close can-close)))
+          (when *delims* (setf (delim-next *delims*) d))
+          (setf *delims* d))))))
+
+(defun %remove-delim (d)
+  (when (delim-prev d) (setf (delim-next (delim-prev d)) (delim-next d)))
+  (if (delim-next d)
+      (setf (delim-prev (delim-next d)) (delim-prev d))
+      (setf *delims* (delim-prev d))))
+
+(defun %process-emphasis (bottom)
+  (let ((openers-bottom (make-hash-table :test 'equal))
+        (closer *delims*))
+    (loop while (and closer (not (eq (delim-prev closer) bottom)))
+          do (setf closer (delim-prev closer)))
+    (loop while closer
+          do (if (not (delim-can-close closer))
+                 (setf closer (delim-next closer))
+                 (let* ((cc (delim-cc closer))
+                        (key (list cc (if (delim-can-open closer) 1 0) (mod (delim-orig closer) 3)
+                                   (if (char= cc #\~) (delim-orig closer) 0)))
+                        (limit (gethash key openers-bottom))
+                        (opener (delim-prev closer))
+                        (found nil)
+                        (old-closer closer))
+                   (loop while (and opener (not (eq opener bottom)) (not (eq opener limit)))
+                         do (when (and (char= (delim-cc opener) cc) (delim-can-open opener)
+                                       (if (char= cc #\~)
+                                           (= (delim-num opener) (delim-num closer))
+                                           (not (and (or (delim-can-open closer) (delim-can-close opener))
+                                                     (/= 0 (mod (delim-orig closer) 3))
+                                                     (= 0 (mod (+ (delim-orig opener) (delim-orig closer)) 3))))))
+                              (setf found t) (return))
+                            (setf opener (delim-prev opener)))
+                   (if (not found)
+                       (setf closer (delim-next closer))
+                       (let* ((use (cond ((char= cc #\~) (delim-num closer))
+                                         ((and (>= (delim-num closer) 2) (>= (delim-num opener) 2)) 2)
+                                         (t 1)))
+                              (o (delim-node opener)) (c (delim-node closer))
+                              (wrap (%inl (cond ((char= cc #\~) :strike) ((= use 1) :emph) (t :strong)))))
+                         (decf (delim-num opener) use) (decf (delim-num closer) use)
+                         (setf (inl-text o) (subseq (inl-text o) 0 (- (length (inl-text o)) use))
+                               (inl-text c) (subseq (inl-text c) 0 (- (length (inl-text c)) use)))
+                         (loop for tmp = (inl-next o) then next
+                               for next = (and tmp (inl-next tmp))
+                               while (and tmp (not (eq tmp c)))
+                               do (%inl-unlink tmp) (%append-child wrap tmp))
+                         (%insert-after o wrap)
+                         ;; drop delimiters between opener and closer
+                         (setf (delim-next opener) closer (delim-prev closer) opener)
+                         (when (zerop (delim-num opener)) (%inl-unlink o) (%remove-delim opener))
+                         (when (zerop (delim-num closer))
+                           (%inl-unlink c)
+                           (let ((next (delim-next closer)))
+                             (%remove-delim closer)
+                             (setf closer next)))))
+                   (unless found
+                     (setf (gethash key openers-bottom) (delim-prev old-closer))
+                     (unless (delim-can-open old-closer) (%remove-delim old-closer))))))
+    (loop while (and *delims* (not (eq *delims* bottom))) do (%remove-delim *delims*))))
+
+;;; Brackets and links
+
+(defun %add-bracket (node index image)
+  (when *brackets* (setf (bracket-bracket-after *brackets*) t))
+  (setf *brackets* (%bracket :node node :prev *brackets* :prev-delim *delims*
+                             :index index :image image)))
+
+(defun %remove-bracket () (setf *brackets* (bracket-prev *brackets*)))
+
+(defun %spnl (i) (%skip-ws *subject* i))
+
+(defun %handle-close-bracket ()
+  (incf *pos*)
+  (let ((start *pos*) (opener *brackets*))
+    (cond ((null opener) (%text "]") (return-from %handle-close-bracket))
+          ((not (bracket-active opener)) (%text "]") (%remove-bracket) (return-from %handle-close-bracket)))
+    (let ((image (bracket-image opener)) dest title matched footnote)
+      ;; inline link
+      (when (eql (%ipeek) #\()
+        (block inline
+          (let ((i (%spnl (1+ *pos*))))
+            (multiple-value-bind (d j) (%parse-destination *subject* i)
+              (unless d (return-from inline))
+              (let ((k (%spnl j)))
+                (when (and (> k j) (whitespace-char-p (char *subject* (1- k))))
+                  (multiple-value-bind (tt te) (%parse-title *subject* k)
+                    (when tt (setf title tt k (%spnl te)))))
+                (when (eql (%ipeek k) #\))
+                  (setf dest d matched t *pos* (1+ k))))))))
+      (unless matched
+        (setf title nil)
+        (let* ((before *pos*)
+               (n (%parse-label *subject* before))
+               (inner (subseq *subject* (bracket-index opener) (1- start)))
+               (label (cond ((> n 2) (subseq *subject* (1+ before) (+ before n -1)))
+                            ((not (bracket-bracket-after opener)) inner))))
+          (when (and (ext-p :footnote) (not image) (= n 0)
+                     (> (length inner) 1) (char= (char inner 0) #\^)
+                     (gethash (normalize-label (subseq inner 1)) *footmap*))
+            (setf footnote (subseq inner 1) matched t))
+          (if (> n 0) (setf *pos* (+ before n)) (setf *pos* start))
+          (when (and label (not footnote))
+            (multiple-value-bind (ref found) (gethash (normalize-label label) *refmap*)
+              (if found
+                  (setf dest (car ref) title (cdr ref) matched t)
+                  (setf *pos* start))))))
+      (cond (matched
+             (let ((node (%inl (cond (footnote :footnote-ref) (image :image) (t :link)))))
+               (setf (inl-dest node) dest
+                     (inl-title node) (and title (plusp (length title)) title)
+                     (inl-label node) footnote)
+               (unless footnote
+                 (loop for tmp = (inl-next (bracket-node opener)) then next
+                       for next = (and tmp (inl-next tmp))
+                       while tmp
+                       do (%inl-unlink tmp) (%append-child node tmp)))
+               (when footnote
+                 (loop for tmp = (inl-next (bracket-node opener)) then next
+                       for next = (and tmp (inl-next tmp))
+                       while tmp do (%inl-unlink tmp)))
+               (%append-child *block* node)
+               (%process-emphasis (bracket-prev-delim opener))
+               (%remove-bracket)
+               (%inl-unlink (bracket-node opener))
+               (unless image
+                 (loop for b = *brackets* then (bracket-prev b)
+                       while b do (unless (bracket-image b) (setf (bracket-active b) nil))))))
+            (t (%remove-bracket)
+               (setf *pos* start)
+               (%text "]"))))))
+
+;;; The main loop
+
+(defun %special-char-p (c)
+  (or (find c (load-time-value (coerce '(#\Newline #\` #\[ #\] #\\ #\! #\< #\& #\* #\_) 'string)))
+      (and (char= c #\~) (ext-p :strikethrough))))
+
+(defun %parse-newline ()
+  (incf *pos*)
+  (let ((last (inl-last *block*)))
+    (if (and last (eq (inl-type last) :text)
+             (plusp (length (inl-text last)))
+             (char= (char (inl-text last) (1- (length (inl-text last)))) #\Space))
+        (let* ((s (inl-text last))
+               (hard (and (> (length s) 1) (char= (char s (- (length s) 2)) #\Space))))
+          (setf (inl-text last) (string-right-trim " " s))
+          (%append-child *block* (%inl (if hard :hard-break :soft-break))))
+        (%append-child *block* (%inl :soft-break))))
+  (loop while (eql (%ipeek) #\Space) do (incf *pos*)))
+
+(defun %parse-backticks ()
+  (let* ((s *subject*) (start *pos*) (k (%match-run s start #\`)) (after (+ start k)) (i after))
+    (loop
+      (let ((p (position #\` s :start i)))
+        (unless p
+          (setf *pos* after) (%text (subseq s start after)) (return))
+        (let ((run (%match-run s p #\`)))
+          (when (= run k)
+            (let ((c (substitute #\Space #\Newline (subseq s after p))))
+              (when (and (> (length c) 1) (char= (char c 0) #\Space) (char= (char c (1- (length c))) #\Space)
+                         (find #\Space c :test-not #'char=))
+                (setf c (subseq c 1 (1- (length c)))))
+              (%append-child *block* (%inl :code c))
+              (setf *pos* (+ p run))
+              (return)))
+          (setf i (+ p run)))))))
+
+(defun %parse-inline ()
+  (let ((c (%ipeek)))
+    (case c
+      (#\Newline (%parse-newline))
+      (#\\ (let ((nx (%ipeek (1+ *pos*))))
+             (cond ((eql nx #\Newline) (incf *pos* 2)
+                    (%append-child *block* (%inl :hard-break))
+                    (loop while (eql (%ipeek) #\Space) do (incf *pos*)))
+                   ((ascii-punctuation-p nx) (incf *pos* 2) (%text (string nx)))
+                   (t (incf *pos*) (%text "\\")))))
+      (#\` (%parse-backticks))
+      ((#\* #\_) (%handle-delim c))
+      (#\[ (let ((n (%inl :text "[")))
+             (%append-child *block* n)
+             (incf *pos*)
+             (%add-bracket n *pos* nil)))
+      (#\! (if (eql (%ipeek (1+ *pos*)) #\[)
+               (let ((n (%inl :text "![")))
+                 (%append-child *block* n)
+                 (incf *pos* 2)
+                 (%add-bracket n *pos* t))
+               (progn (incf *pos*) (%text "!"))))
+      (#\] (%handle-close-bracket))
+      (#\< (multiple-value-bind (url end) (%match-autolink *subject* *pos*)
+             (if url
+                 (let ((l (%inl :link)))
+                   (setf (inl-dest l) url)
+                   (%append-child l (%inl :text url))
+                   (%append-child *block* l)
+                   (setf *pos* end))
+                 (multiple-value-bind (email end) (%match-email-autolink *subject* *pos*)
+                   (if email
+                       (let ((l (%inl :link)))
+                         (setf (inl-dest l) (concatenate 'string "mailto:" email))
+                         (%append-child l (%inl :text email))
+                         (%append-child *block* l)
+                         (setf *pos* end))
+                       (let ((end (and *html* (%match-html-inline *subject* *pos*))))
+                         (if end
+                             (progn (%append-child *block* (%inl :html (subseq *subject* *pos* end)))
+                                    (setf *pos* end))
+                             (progn (incf *pos*) (%text "<")))))))))
+      (#\& (multiple-value-bind (v end) (match-entity *subject* *pos*)
+             (if v
+                 (progn (%text v) (setf *pos* end))
+                 (progn (incf *pos*) (%text "&")))))
+      (t (if (and (eql c #\~) (ext-p :strikethrough))
+             (%handle-delim c)
+             (let ((end (or (position-if #'%special-char-p *subject* :start (1+ *pos*))
+                            (length *subject*))))
+               (%text (subseq *subject* *pos* end))
+               (setf *pos* end)))))))
+
+(defun parse-inlines (string)
+  "STRING (block text) → an INL :root node holding its inlines."
+  (let ((*subject* (trim-ws string))
+        (*pos* 0) (*delims* nil) (*brackets* nil)
+        (*block* (%inl :root)))
+    (loop while (< *pos* (length *subject*)) do (%parse-inline))
+    (%process-emphasis nil)
+    *block*))
+
+;;; INL tree → AST
+
+(defvar *footnote-order*)               ; labels in first-reference order
+
+(defun %footnote-number (label)
+  (let* ((key (normalize-label label))
+         (k (position key *footnote-order* :test #'string=)))
+    (if k
+        (1+ k)
+        (progn (setf *footnote-order* (append *footnote-order* (list key)))
+               (length *footnote-order*)))))
+
+(defun %merge-text (items)
+  "ITEMS with adjacent strings merged and empty strings dropped."
+  (let ((out '()) (run '()))
+    (flet ((flush ()
+             (when run
+               (push (if (rest run)
+                         (with-output-to-string (o) (dolist (r (nreverse run)) (write-string r o)))
+                         (first run))
+                     out)
+               (setf run '()))))
+      (dolist (x items)
+        (cond ((stringp x) (when (plusp (length x)) (push x run)))
+              (t (flush) (push x out))))
       (flush)
-      (%process-emphasis v -1)
-      (%finalize v 0 (length v)))))
+      (nreverse out))))
 
-(defun %skip-spaces (s i n)
-  (loop while (and (< i n) (member (char s i) '(#\Space #\Tab))) do (incf i))
-  i)
+(defun %inl-children (n)
+  (%merge-text (loop for c = (inl-first n) then (inl-next c)
+                     while c collect (%inl->ast c))))
+
+(defun %inl->ast (n)
+  (ecase (inl-type n)
+    (:text (inl-text n))
+    ((:emph :strong :strike) (list (inl-type n) (%inl-children n)))
+    (:code (list :code (inl-text n)))
+    (:html (list :html (inl-text n)))
+    (:soft-break '(:soft-break))
+    (:hard-break '(:hard-break))
+    (:footnote-ref (list :footnote-ref (inl-label n) (%footnote-number (inl-label n))))
+    ((:link :image)
+     (let ((title (and *titles* (inl-title n))))
+       (list* (inl-type n) (inl-dest n) (%inl-children n) (and title (list title)))))))
+
+(defun inline-ast (string)
+  "STRING → AST inlines."
+  (let ((items (%inl-children (parse-inlines string))))
+    (if (ext-p :autolink) (extended-autolinks items) items)))

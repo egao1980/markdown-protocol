@@ -36,8 +36,9 @@
   (ok (equal '((:thematic-break)) (pm " - - -")))
   (ok (equal '((:thematic-break)) (pm "_____")))
   (ok (equal '((:paragraph ("--"))) (pm "--")))
-  (ok (equal '((:paragraph ("a")) (:thematic-break) (:paragraph ("b"))) (pm "a" "---" "b"))
-      "no setext headings: --- after a paragraph is a break"))
+  (ok (equal '((:heading 2 ("a")) (:paragraph ("b"))) (pm "a" "---" "b"))
+      "--- under a paragraph: setext heading")
+  (ok (equal '((:paragraph ("a")) (:thematic-break)) (pm "a" "" "---"))))
 
 (deftest parse-fenced-code
   (ok (equal '((:code-block "lisp" ("(+ 1 2)" "" "x"))) (pm "```lisp" "(+ 1 2)" "" "x" "```")))
@@ -52,9 +53,9 @@
   (ok (equal '((:paragraph ("p")) (:code-block nil ("x")) (:paragraph ("q")))
              (pm "p" "```" "x" "```" "q"))
       "a fence interrupts a paragraph")
-  (ok (equal (list (list :code-block "go" (list "    x")))
+  (ok (equal (list (list :code-block "go" (list (format nil "~Cx" #\Tab))))
              (md:parse-markdown (format nil "```go~%~Cx~%```~%" #\Tab)))
-      "leading tabs become spaces (4-column stops)"))
+      "tabs in code are kept"))
 
 (deftest parse-block-quotes
   (ok (equal '((:block-quote ((:paragraph ("a" (:soft-break) "b"))))) (pm "> a" ">b")))
@@ -62,8 +63,9 @@
              (pm "> a" ">" "> > b")))
   (ok (equal '((:block-quote ((:bullet-list t (((:paragraph ("x"))) ((:paragraph ("y"))))))))
              (pm "> - x" "> - y")))
-  (ok (equal '((:block-quote ((:paragraph ("a")))) (:paragraph ("b"))) (pm "> a" "b"))
-      "no lazy continuation"))
+  (ok (equal '((:block-quote ((:paragraph ("a" (:soft-break) "b"))))) (pm "> a" "b"))
+      "lazy continuation")
+  (ok (equal '((:block-quote ((:paragraph ("a")))) (:paragraph ("b"))) (pm "> a" "" "b"))))
 
 (deftest parse-bullet-lists
   (ok (equal '((:bullet-list t (((:paragraph ("a"))) ((:paragraph ("b"))))))
@@ -82,9 +84,9 @@
   (ok (equal '((:bullet-list t (((:paragraph ("a"))))) (:bullet-list t (((:paragraph ("b"))))))
              (pm "- a" "* b"))
       "a new bullet character starts a new list")
-  (ok (equal '((:bullet-list t (((:paragraph ("a"))))) (:paragraph ("b")))
+  (ok (equal '((:bullet-list t (((:paragraph ("a" (:soft-break) "b"))))))
              (pm "- a" "b"))
-      "no lazy continuation")
+      "lazy continuation")
   (ok (equal '((:bullet-list t (((:paragraph ("a"))) ())))
              (pm "+ a" "+"))
       "an empty item")
@@ -94,8 +96,8 @@
   (ok (equal '((:paragraph ("p")) (:bullet-list t (((:paragraph ("x"))))))
              (pm "p" "- x"))
       "a bullet item interrupts a paragraph")
-  (ok (equal '((:paragraph ("p" (:soft-break) "-")))
-             (pm "p" "-"))
+  (ok (equal '((:paragraph ("p" (:soft-break) "+")))
+             (pm "p" "+"))
       "an empty item does not"))
 
 (deftest parse-ordered-lists
@@ -136,6 +138,9 @@
       "a block start ends the table")
   (ok (equal '((:paragraph ("| a | b |" (:soft-break) "|---|"))) (pm "| a | b |" "|---|"))
       "cell counts must match")
-  (ok (equal '((:paragraph ("p" (:soft-break) "| a |" (:soft-break) "| - |")))
+  (ok (equal '((:paragraph ("p")) (:table (nil) (("a")) ()))
              (pm "p" "| a |" "| - |"))
-      "a table does not interrupt a paragraph"))
+      "a table interrupts a paragraph (GFM)")
+  (ok (equal '((:paragraph ("| a |" (:soft-break) "| - |")))
+             (md:parse-markdown (nl "| a |" "| - |") :extensions '()))
+      "tables off"))
