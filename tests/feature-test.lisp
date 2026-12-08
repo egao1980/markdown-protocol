@@ -1,0 +1,73 @@
+(in-package #:markdown-protocol/tests)
+
+;;; Options and the CommonMark / GFM features beyond the old subset.
+
+(defun pmo (options &rest lines) (apply #'md:parse-markdown (apply #'nl lines) options))
+
+(deftest feature-blocks
+  (ok (equal '((:heading 1 ("T" (:soft-break) "u"))) (pm "T" "u" "===")) "setext")
+  (ok (equal '((:code-block nil ("a" "" "b"))) (pm "    a" "" "    b")) "indented code")
+  (ok (equal '((:paragraph ((:link "/u" ("x")))))
+             (pm "[x]" "" "[x]: /u \"t\""))
+      "reference link; definition dropped; title dropped by default")
+  (ok (equal '((:paragraph ((:link "/u" ("x") "t"))))
+             (pmo '(:titles t) "[x][]" "" "[X]: /u \"t\""))
+      ":titles t keeps it; labels fold case")
+  (ok (equal '((:paragraph ("© & é"))) (pm "&copy; &amp; &#xE9;")) "entities"))
+
+(deftest feature-html-option
+  (ok (equal '((:paragraph ("<div>" (:soft-break) "x"))) (pm "<div>" "x"))
+      "default: HTML is text")
+  (ok (equal '((:html-block "<div>
+x")) (pmo '(:html t) "<div>" "x"))
+      ":html t → html block")
+  (ok (equal '((:paragraph ("a " (:html "<b>") "c" (:html "</b>"))))
+             (pmo '(:html t) "a <b>c</b>"))
+      "inline HTML"))
+
+(deftest feature-gfm-extensions
+  (let ((gfm (list :extensions md:+gfm-extensions+)))
+    (ok (equal '((:bullet-list t (((:paragraph ((:checkbox nil) "a")))
+                                  ((:paragraph ((:checkbox t) "b"))))))
+               (pmo gfm "- [ ] a" "- [x] b"))
+        "task list")
+    (ok (equal '((:bullet-list t (((:paragraph ("[ ] a"))))))
+               (pm "- [ ] a"))
+        "task lists are off by default")
+    (ok (equal '((:paragraph ("a" (:footnote-ref "n" 1) "."))
+                 (:footnotes (("n" 1 ((:paragraph ("Note.")))))))
+               (pmo gfm "a[^n]." "" "[^n]: Note."))
+        "footnote: reference + trailing (:footnotes …)")
+    (ok (equal '((:paragraph ("x")))
+               (pmo gfm "x" "" "[^u]: unused"))
+        "unreferenced footnotes are dropped")
+    (ok (equal '((:paragraph ("see " (:link "http://www.a.org" ("www.a.org")) ".")))
+               (pmo gfm "see www.a.org."))
+        "www autolink")
+    (ok (equal '((:paragraph ((:link "mailto:me@x.org" ("me@x.org")))))
+               (pmo gfm "me@x.org"))
+        "e-mail autolink")
+    (ok (equal '((:paragraph ((:code "www.a.org")))) (pmo gfm "`www.a.org`"))
+        "not in code")))
+
+(deftest writer-basics
+  (ok (string= (format nil "# Hi~%~%Some *emph* and [a](u \"t\").~%")
+               (md:write-markdown '((:heading 1 ("Hi"))
+                                    (:paragraph ("Some " (:emph ("emph")) " and "
+                                                 (:link "u" ("a") "t") "."))))))
+  (ok (string= (format nil "\\# not \\*a\\* 1. x~%")
+               (md:write-markdown '((:paragraph ("# not *a* 1. x")))))
+      "escapes")
+  (ok (string= (format nil "12\\) x~%") (md:write-markdown '((:paragraph ("12) x")))))
+      "a list marker at a line start")
+  (ok (string= (format nil "- a~%- b~%~%+ c~%")
+               (md:write-markdown '((:bullet-list t (((:paragraph ("a"))) ((:paragraph ("b")))))
+                                    (:bullet-list t (((:paragraph ("c"))))))))
+      "adjacent lists alternate bullets")
+  (ok (string= (format nil "````~%a ``` b~%````~%")
+               (md:write-markdown '((:code-block nil ("a ``` b")))))
+      "fence longer than any backtick run")
+  (ok (string= "" (md:write-markdown '())))
+  (let ((out (make-string-output-stream)))
+    (md:write-markdown '((:thematic-break)) out)
+    (ok (string= (format nil "***~%") (get-output-stream-string out)) "to a stream")))
