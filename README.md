@@ -38,9 +38,9 @@ Some *emphasis* and [a link](https://example.com).")
 
 | Function | Result |
 |----------|--------|
-| `(parse-markdown string &key html titles extensions)` | list of blocks |
+| `(parse-markdown string &key html titles extensions code-metadata)` | list of blocks |
 | `(parse-markdown-document string &key …)` | `(values blocks open-fence)`: OPEN-FENCE is `(char . length)` when a top-level fenced code block runs unclosed to the end, for streaming readers |
-| `(write-markdown blocks &optional stream)` | Markdown text that parses back to BLOCKS (with the same options); a string, or written to STREAM |
+| `(write-markdown blocks &optional stream &key preserve-code-style)` | Markdown text that parses back to BLOCKS (with the same options); a string, or written to STREAM |
 
 | Option | Default | Effect |
 |--------|---------|--------|
@@ -54,7 +54,7 @@ The defaults keep the node shapes of 0.2.0, so existing consumers need no change
 
 ```text
 Blocks:  (:paragraph inlines)  (:heading level inlines)  (:thematic-break)
-         (:code-block language lines)                ; language: first info word or NIL
+         (:code-block language lines &rest metadata) ; language: first info word or NIL
          (:html-block string)                        ; :html t
          (:block-quote blocks)
          (:bullet-list tight items)                  ; items: list of block lists
@@ -94,3 +94,14 @@ cl-repo test --system markdown-protocol
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+### Code block round trips
+
+Pass `:code-metadata t` to either parser to retain the complete decoded fence
+info string and the source style. A fenced node carries `:style :fenced :info string`,
+and an indented node carries `:style :indented`. The default parser returns the
+three-element code block used by existing renderers.
+
+`write-markdown` uses the recorded style. To emit fences for all code blocks
+while keeping their info strings, call
+`(write-markdown blocks nil :preserve-code-style nil)`.

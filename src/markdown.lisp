@@ -22,6 +22,8 @@
 
 (defparameter +default-extensions+ '(:table :strikethrough))
 
+(defvar *code-metadata* nil)
+
 (defun %lines-string (node)
   (format nil "~{~A~^~%~}" (reverse (node-lines node))))
 
@@ -57,7 +59,12 @@
      (let* ((info (node-info n))
             (lang (and info (plusp (length info))
                        (subseq info 0 (position-if #'whitespace-char-p info)))))
-       (list :code-block lang (reverse (node-lines n)))))
+       (let ((block (list :code-block lang (reverse (node-lines n)))))
+         (if *code-metadata*
+             (append block (if (node-fenced n)
+                               (list :style :fenced :info info)
+                               (list :style :indented)))
+             block))))
     (:html-block (list :html-block (%lines-string n)))
     (:block-quote (list :block-quote (%blocks->ast (node-children n))))
     (:list
@@ -85,14 +92,14 @@
                (incf i)))
     (and out (list :footnotes (nreverse out)))))
 
-(defun parse-markdown-document (string &key html titles (extensions +default-extensions+))
+(defun parse-markdown-document (string &key html titles code-metadata (extensions +default-extensions+))
   "Parse STRING like PARSE-MARKDOWN. → (values blocks open-fence).
 OPEN-FENCE is (char . length) when a top-level fenced code block runs
 unclosed to the end of STRING, else NIL: a streaming reader uses it to tell
 a partial closing fence from text. A non-string → TYPE-ERROR."
   (check-type string string)
   (check-type extensions list)
-  (let ((*html* html) (*titles* titles) (*extensions* extensions)
+  (let ((*code-metadata* code-metadata) (*html* html) (*titles* titles) (*extensions* extensions)
         (*open-fence* nil)
         (*refmap* (make-hash-table :test 'equal))
         (*footmap* (make-hash-table :test 'equal))
@@ -102,13 +109,13 @@ a partial closing fence from text. A non-string → TYPE-ERROR."
            (notes (and (ext-p :footnote) (%footnotes-block))))
       (values (if notes (append blocks (list notes)) blocks) *open-fence*))))
 
-(defun parse-markdown (string &rest options &key html titles extensions)
+(defun parse-markdown (string &rest options &key html titles extensions code-metadata)
   "Parse STRING (CommonMark 0.31.2 + the GFM EXTENSIONS) → a list of blocks.
 A non-string → TYPE-ERROR. Never signals on any string. Options: see the
 header of markdown.lisp.
 
 Blocks:  (:paragraph inlines) (:heading level inlines) (:thematic-break)
-         (:code-block language lines)       ; language: first info word or NIL
+         (:code-block language lines &rest metadata) ; :code-metadata t retains :style and fenced :info
          (:html-block string)               ; :html t
          (:block-quote blocks)
          (:bullet-list tight items)          ; items: list of block lists
@@ -125,6 +132,6 @@ Inlines: string  (:emph inlines) (:strong inlines) (:strike inlines)
          (:footnote-ref label n)             ; n: 1-based reference order
 Adjacent strings are merged and empty strings dropped, so results compare
 with EQUAL."
-  (declare (ignore html titles extensions))
+  (declare (ignore html titles extensions code-metadata))
   (check-type string string)
   (values (apply #'parse-markdown-document string options)))
