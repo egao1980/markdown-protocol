@@ -7,6 +7,8 @@
 
 (defvar *in-table* nil "True while writing a table cell (| is escaped in code too).")
 
+(defvar *preserve-code-style* t)
+
 ;;; Inlines
 
 (defun %line-start-escape-p (s i at-line-start)
@@ -149,15 +151,21 @@ empty later lines get EMPTY trimmed."
         collect (subseq s start p)
         while p do (setf start (1+ p))))
 
-(defun %write-code-block (lang lines)
+(defun %write-code-block (info lines)
   (let* ((body (format nil "~{~A~^~%~}" lines))
-         (ch (if (and lang (find #\` lang)) #\~ #\`))
+         (ch (if (and info (find #\` info)) #\~ #\`))
          (fence (make-string (max 3 (1+ (%backtick-run-max body ch))) :initial-element ch)))
     (with-output-to-string (out)
       (write-string fence out)
-      (when lang
-        (loop for c across lang
-              do (when (find c "\\&`~") (write-char #\\ out)) (write-char c out)))
+      (when info
+        (loop for c across info
+              for i from 0
+              do (cond ((and (whitespace-char-p c)
+                             (or (zerop i) (= i (1- (length info)))
+                                 (member c '(#\Return #\Newline))))
+                        (format out "&#~D;" (char-code c)))
+                       (t (when (find c "\\&`~") (write-char #\\ out))
+                          (write-char c out)))))
       (terpri out)
       (dolist (l lines) (write-string l out) (terpri out))
       (write-string fence out))))
@@ -192,21 +200,27 @@ empty later lines get EMPTY trimmed."
               (mapcar (lambda (a) (case a (:left ":--") (:right "--:") (:center ":-:") (t "---"))) aligns)
               (mapcar #'row rows)))))
 
-(defun %write-items (markers tight items)
+(defun %write-items (markers tight items before-indented-code)
   (format nil (if tight "~{~A~^~%~}" "~{~A~^~%~%~}")
-          (loop for item in items
-                for m in markers
+          (loop for (item . more) on items
+                for marker in markers
+                for m = (if (and before-indented-code (null more))
+                            (concatenate 'string marker "   ")
+                            marker)
                 collect (let ((body (%write-blocks item tight)))
                           (if (zerop (length body))
                               (string-right-trim " " m)
                               (%prefix-lines body m (make-string (length m) :initial-element #\Space) ""))))))
 
-(defun %write-block (b prev)
+(defun %write-block (b prev &optional before-indented-code)
   (ecase (first b)
     (:paragraph (%inline-string (second b)))
     (:heading (%write-heading (second b) (third b)))
     (:thematic-break "***")
-    (:code-block (%write-code-block (second b) (third b)))
+    (:code-block (destructuring-bind (lang lines &key info style) (rest b)
+                   (if (and *preserve-code-style* (eq style :indented))
+                       (format nil "~{    ~A~^~%~}" lines)
+                       (%write-code-block (or info lang) lines))))
     (:html-block (second b))
     (:block-quote (%prefix-lines (%write-blocks (second b) nil) "> " "> " ">"))
     (:bullet-list
@@ -214,11 +228,11 @@ empty later lines get EMPTY trimmed."
        (let ((m (if (and prev (eq (first prev) :bullet-list)
                          (char= (char (%write-block prev nil) 0) #\-))
                     "+ " "- ")))
-         (%write-items (loop repeat (length items) collect m) tight items))))
+         (%write-items (loop repeat (length items) collect m) tight items before-indented-code))))
     (:ordered-list
      (destructuring-bind (start delim tight items) (rest b)
        (%write-items (loop for k from start repeat (length items) collect (format nil "~D~C " k delim))
-                     tight items)))
+                     tight items before-indented-code)))
     (:table (apply #'%write-table (rest b)))
     (:footnotes
      (format nil "~{~A~^~%~%~}"
@@ -228,17 +242,23 @@ empty later lines get EMPTY trimmed."
 
 (defun %write-blocks (blocks tight)
   (format nil (if tight "~{~A~^~%~}" "~{~A~^~%~%~}")
-          (loop for (b . nil) on blocks
+          (loop for (b next) on blocks
                 for prev = nil then cur
                 for cur = b
-                collect (%write-block b prev))))
+                for pad-list = (and *preserve-code-style*
+                                    (member (first b) '(:bullet-list :ordered-list))
+                                    (eq (first next) :code-block)
+                                    (eq (getf (cdddr next) :style) :indented))
+                for text = (%write-block b prev pad-list)
+                ;; Keep the following code outside the last item's continuation indent.
+                collect (if pad-list (%prefix-lines text "   " "   " "") text))))
 
-(defun write-markdown (blocks &optional stream)
+(defun write-markdown (blocks &optional stream &key (preserve-code-style t))
   "BLOCKS (the PARSE-MARKDOWN AST) as Markdown text that parses back to
 BLOCKS (with the options that made them). → a string when STREAM is NIL,
 else writes to STREAM and returns BLOCKS."
   (check-type blocks list)
-  (let ((text (%write-blocks blocks nil)))
+  (let* ((*preserve-code-style* preserve-code-style) (text (%write-blocks blocks nil)))
     (when (plusp (length text)) (setf text (format nil "~A~%" text)))
     (if stream
         (progn (write-string text stream) blocks)

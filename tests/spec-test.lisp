@@ -105,8 +105,9 @@
         unless (equal ast back) collect (%field ex "example")))
 
 (deftest-parametrize writer-round-trip
-    ((corpus options) :ids ("commonmark" "commonmark-defaults" "gfm" "markdown-it")
+    ((corpus options) :ids ("commonmark" "commonmark-metadata" "commonmark-defaults" "gfm" "markdown-it")
      ('*commonmark* +commonmark-options+)
+     ('*commonmark* (list* :code-metadata t +commonmark-options+))
      ('*commonmark* '())
      ('*gfm* +gfm-options+)
      ('*markdown-it* +gfm-options+))
