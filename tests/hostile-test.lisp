@@ -8,9 +8,12 @@
   (with-output-to-string (o) (dotimes (i n) (write-string s o))))
 
 (defun %seconds (thunk)
-  (let ((t0 (get-internal-real-time)))
-    (funcall thunk)
-    (/ (- (get-internal-real-time) t0) internal-time-units-per-second)))
+  "Best of 3 runs, so a garbage collection or a busy CI machine during one
+run does not count as a quadratic step."
+  (loop repeat 3
+        minimize (let ((t0 (get-internal-real-time)))
+                   (funcall thunk)
+                   (/ (- (get-internal-real-time) t0) internal-time-units-per-second))))
 
 (defun %linear-p (make n options)
   "MAKE (n → markdown) parsed at N and 8N: the larger one takes at most 20x
