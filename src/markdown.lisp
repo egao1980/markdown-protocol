@@ -16,6 +16,11 @@
 ;;;             links keep their 2-argument shape.
 ;;;  - :EXTENSIONS  a subset of +GFM-EXTENSIONS+; default (:table
 ;;;             :strikethrough). NIL → plain CommonMark.
+;;;  - :MAX-NESTING  default *MARKDOWN-MAX-NESTING* (100): block containers
+;;;             deeper than this, and emphasis / links nested deeper inside
+;;;             one block, are left as their source text.
+;;;
+;;; Parse time is linear in the input on every input (cl-stack#892 review).
 
 (defparameter +gfm-extensions+ '(:table :strikethrough :autolink :task-list :footnote)
   "Every GFM extension PARSE-MARKDOWN knows.")
@@ -84,32 +89,37 @@
 
 (defun %footnotes-block ()
   "(:footnotes ((label n blocks) …)) in reference order, or NIL."
-  (let ((out '()) (i 0))
-    (loop while (< i (length *footnote-order*))
-          do (let* ((key (nth i *footnote-order*))
+  (let ((order (car *footnote-order*)) (out '()) (i 0))
+    ;; Footnote bodies may reference more footnotes: ORDER grows as we go.
+    (loop while (< i (fill-pointer order))
+          do (let* ((key (aref order i))
                     (def (gethash key *footmap*)))
                (push (list (node-label def) (1+ i) (%blocks->ast (node-children def))) out)
                (incf i)))
     (and out (list :footnotes (nreverse out)))))
 
-(defun parse-markdown-document (string &key html titles code-metadata (extensions +default-extensions+))
+(defun parse-markdown-document (string &key html titles code-metadata (extensions +default-extensions+)
+                                         (max-nesting *markdown-max-nesting*))
   "Parse STRING like PARSE-MARKDOWN. → (values blocks open-fence).
 OPEN-FENCE is (char . length) when a top-level fenced code block runs
 unclosed to the end of STRING, else NIL: a streaming reader uses it to tell
 a partial closing fence from text. A non-string → TYPE-ERROR."
   (check-type string string)
   (check-type extensions list)
+  (check-type max-nesting (integer 1))
   (let ((*code-metadata* code-metadata) (*html* html) (*titles* titles) (*extensions* extensions)
+        (*max-nesting* max-nesting)
         (*open-fence* nil)
         (*refmap* (make-hash-table :test 'equal))
         (*footmap* (make-hash-table :test 'equal))
-        (*footnote-order* '()))
+        (*footnote-order* (cons (make-array 0 :adjustable t :fill-pointer 0)
+                                (make-hash-table :test 'equal))))
     (let* ((doc (parse-block-tree string))
            (blocks (%blocks->ast (node-children doc)))
            (notes (and (ext-p :footnote) (%footnotes-block))))
       (values (if notes (append blocks (list notes)) blocks) *open-fence*))))
 
-(defun parse-markdown (string &rest options &key html titles extensions code-metadata)
+(defun parse-markdown (string &rest options &key html titles extensions code-metadata max-nesting)
   "Parse STRING (CommonMark 0.31.2 + the GFM EXTENSIONS) → a list of blocks.
 A non-string → TYPE-ERROR. Never signals on any string. Options: see the
 header of markdown.lisp.
@@ -132,6 +142,6 @@ Inlines: string  (:emph inlines) (:strong inlines) (:strike inlines)
          (:footnote-ref label n)             ; n: 1-based reference order
 Adjacent strings are merged and empty strings dropped, so results compare
 with EQUAL."
-  (declare (ignore html titles extensions code-metadata))
+  (declare (ignore html titles extensions code-metadata max-nesting))
   (check-type string string)
   (values (apply #'parse-markdown-document string options)))

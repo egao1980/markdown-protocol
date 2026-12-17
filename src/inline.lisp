@@ -6,6 +6,7 @@
 
 (defstruct (inl (:constructor %inl (type &optional text)))
   type text dest title label n checked
+  src                                   ; link / image: (start . end) in *subject*
   parent prev next first last)
 
 (defun %append-child (parent child)
@@ -38,6 +39,29 @@
 (defvar *delims* nil)
 (defvar *brackets* nil)
 (defvar *block* nil)
+
+(defvar *scan-cache* nil
+  "NIL, or (:cache . entries) while one subject is parsed. An entry
+(needle string from . found) says NEEDLE does not occur in STRING between FROM
+and FOUND (NIL: to the end), so each opener does not rescan to the end (#6).")
+
+(defun %search-from (needle s start)
+  "Index of NEEDLE (a character or a string) in S at or after START, or NIL;
+remembered in *SCAN-CACHE*."
+  (flet ((scan () (if (characterp needle)
+                      (position needle s :start start)
+                      (search needle s :start2 start))))
+    (if (null *scan-cache*)
+        (scan)
+        (let ((entry (assoc needle (cdr *scan-cache*) :test #'eql)))
+          (destructuring-bind (&optional string from . found) (cdr entry)
+            (if (and entry (eq string s) (<= from start) (or (null found) (>= found start)))
+                found
+                (let ((found (scan)))
+                  (if entry
+                      (setf (cdr entry) (list* s start found))
+                      (push (list* needle s start found) (cdr *scan-cache*)))
+                  found)))))))
 
 (defun %ipeek (&optional (i *pos*)) (and (< i (length *subject*)) (char *subject* i)))
 
@@ -78,7 +102,7 @@
                   (if (eql (%char-at s v) #\=)
                       (let* ((w (%html-ws-end s (1+ v))) (q (%char-at s w)))
                         (cond ((member q '(#\" #\'))
-                               (let ((close (position q s :start (1+ w))))
+                               (let ((close (%search-from q s (1+ w))))
                                  (unless close (return nil))
                                  (setf j (1+ close))))
                               ((and q (not (find q "\"'=<>`")) (> (char-code q) 32))
@@ -101,14 +125,14 @@
 
 (defun %match-html-inline (s i)
   "End of raw inline HTML at S[I], or NIL."
-  (flet ((upto (needle start) (let ((p (search needle s :start2 start))) (and p (+ p (length needle))))))
+  (flet ((upto (needle start) (let ((p (%search-from needle s start))) (and p (+ p (length needle))))))
     (cond ((%prefix-ci-p "<!-->" s i) (+ i 5))
           ((%prefix-ci-p "<!--->" s i) (+ i 6))
           ((%prefix-ci-p "<!--" s i) (upto "-->" (+ i 4)))
           ((%prefix-ci-p "<?" s i) (upto "?>" (+ i 2)))
           ((%prefix-ci-p "<![CDATA[" s i) (upto "]]>" (+ i 9)))
           ((and (%prefix-ci-p "<!" s i) (ascii-letter-p (%char-at s (+ i 2))))
-           (let ((p (position #\> s :start i))) (and p (1+ p))))
+           (let ((p (%search-from #\> s i))) (and p (1+ p))))
           (t (or (match-open-tag s i) (match-closing-tag s i))))))
 
 (defun %match-autolink (s i)
@@ -163,7 +187,11 @@
           (loop while (< j n)
                 do (let ((c (char s j)))
                      (cond ((and (char= c #\\) (< (1+ j) n) (ascii-punctuation-p (char s (1+ j)))) (incf j 2))
-                           ((char= c #\() (incf parens) (incf j))
+                           ((char= c #\()
+                            ;; At most 32 nested parens, as cmark and markdown-it: an unclosed run
+                            ;; stops here instead of scanning to the end for every link (#6).
+                            (when (> (incf parens) 32) (return-from %parse-destination nil))
+                            (incf j))
                            ((char= c #\)) (if (< parens 1) (return) (progn (decf parens) (incf j))))
                            ((or (whitespace-char-p c) (< (char-code c) 32) (= (char-code c) 127)) (return))
                            (t (incf j)))))
@@ -206,12 +234,14 @@
     (cond ((>= j n) j)
           ((char= (char s j) #\Newline) (1+ j)))))
 
-(defun parse-reference (s)
-  "A link reference definition at the start of S: record it in *REFMAP* (first
-wins) → the characters consumed, or 0."
-  (let ((k (%parse-label s 0)))
-    (when (or (zerop k) (not (eql (%char-at s k) #\:))) (return-from parse-reference 0))
-    (let ((raw (subseq s 1 (1- k))))
+(defun parse-reference (s &optional (start 0))
+  "A link reference definition at START of S: record it in *REFMAP* (first
+wins) → the characters consumed, or 0. START lets a caller walk a run of
+definitions without copying S (#6)."
+  (let* ((n (%parse-label s start))
+         (k (+ start n)))
+    (when (or (zerop n) (not (eql (%char-at s k) #\:))) (return-from parse-reference 0))
+    (let ((raw (subseq s (1+ start) (1- k))))
       (when (and (ext-p :footnote) (plusp (length raw)) (char= (char raw 0) #\^))
         (return-from parse-reference 0))
       (multiple-value-bind (dest j) (%parse-destination s (%skip-ws s (1+ k)))
@@ -231,7 +261,7 @@ wins) → the characters consumed, or 0."
             (when (zerop (length norm)) (return-from parse-reference 0))
             (unless (nth-value 1 (gethash norm *refmap*))
               (setf (gethash norm *refmap*) (cons dest title)))
-            end))))))
+            (- end start)))))))
 
 ;;; Delimiters
 
@@ -299,7 +329,9 @@ wins) → the characters consumed, or 0."
                                          ((and (>= (delim-num closer) 2) (>= (delim-num opener) 2)) 2)
                                          (t 1)))
                               (o (delim-node opener)) (c (delim-node closer))
-                              (wrap (%inl (cond ((char= cc #\~) :strike) ((= use 1) :emph) (t :strong)))))
+                              (wrap (%inl (cond ((char= cc #\~) :strike) ((= use 1) :emph) (t :strong))
+                                          ;; its delimiters, for %FLATTEN-INL
+                                          (make-string use :initial-element cc))))
                          (decf (delim-num opener) use) (decf (delim-num closer) use)
                          (setf (inl-text o) (subseq (inl-text o) 0 (- (length (inl-text o)) use))
                                (inl-text c) (subseq (inl-text c) 0 (- (length (inl-text c)) use)))
@@ -354,10 +386,14 @@ wins) → the characters consumed, or 0."
         (setf title nil)
         (let* ((before *pos*)
                (n (%parse-label *subject* before))
-               (inner (subseq *subject* (bracket-index opener) (1- start)))
+               (inner-length (- (1- start) (bracket-index opener)))
+               ;; A label holds at most 999 characters: longer bracket text is
+               ;; never one, so it is not copied at every ] (#6).
+               (inner (and (<= inner-length 999)
+                           (subseq *subject* (bracket-index opener) (1- start))))
                (label (cond ((> n 2) (subseq *subject* (1+ before) (+ before n -1)))
                             ((not (bracket-bracket-after opener)) inner))))
-          (when (and (ext-p :footnote) (not image) (= n 0)
+          (when (and inner (ext-p :footnote) (not image) (= n 0)
                      (> (length inner) 1) (char= (char inner 0) #\^)
                      (gethash (normalize-label (subseq inner 1)) *footmap*))
             (setf footnote (subseq inner 1) matched t))
@@ -371,7 +407,8 @@ wins) → the characters consumed, or 0."
              (let ((node (%inl (cond (footnote :footnote-ref) (image :image) (t :link)))))
                (setf (inl-dest node) dest
                      (inl-title node) (and title (plusp (length title)) title)
-                     (inl-label node) footnote)
+                     (inl-label node) footnote
+                     (inl-src node) (cons (- (bracket-index opener) (if image 2 1)) *pos*))
                (unless footnote
                  (loop for tmp = (inl-next (bracket-node opener)) then next
                        for next = (and tmp (inl-next tmp))
@@ -411,22 +448,36 @@ wins) → the characters consumed, or 0."
         (%append-child *block* (%inl :soft-break))))
   (loop while (eql (%ipeek) #\Space) do (incf *pos*)))
 
+(defvar *backtick-runs* nil
+  "NIL until the subject's first code span opener; then a hash table: run
+length → ascending start positions of the subject's backtick runs (#6).")
+
+(defun %scan-backtick-runs (s)
+  (let ((table (make-hash-table)) (i 0))
+    (loop for p = (position #\` s :start i)
+          while p
+          do (let ((run (%match-run s p #\`)))
+               (push p (gethash run table))
+               (setf i (+ p run))))
+    (maphash (lambda (k v) (setf (gethash k table) (nreverse v))) table)
+    table))
+
 (defun %parse-backticks ()
-  (let* ((s *subject*) (start *pos*) (k (%match-run s start #\`)) (after (+ start k)) (i after))
-    (loop
-      (let ((p (position #\` s :start i)))
-        (unless p
-          (setf *pos* after) (%text (subseq s start after)) (return))
-        (let ((run (%match-run s p #\`)))
-          (when (= run k)
-            (let ((c (substitute #\Space #\Newline (subseq s after p))))
-              (when (and (> (length c) 1) (char= (char c 0) #\Space) (char= (char c (1- (length c))) #\Space)
-                         (find #\Space c :test-not #'char=))
-                (setf c (subseq c 1 (1- (length c)))))
-              (%append-child *block* (%inl :code c))
-              (setf *pos* (+ p run))
-              (return)))
-          (setf i (+ p run)))))))
+  (let* ((s *subject*) (start *pos*) (k (%match-run s start #\`)) (after (+ start k))
+         (table (or *backtick-runs* (setf *backtick-runs* (%scan-backtick-runs s))))
+         ;; The first run of exactly K backticks after the opener closes it.
+         (p (loop for q = (first (gethash k table))
+                  while (and q (< q after))
+                  do (pop (gethash k table))
+                  finally (return q))))
+    (if (null p)
+        (progn (setf *pos* after) (%text (subseq s start after)))
+        (let ((c (substitute #\Space #\Newline (subseq s after p))))
+          (when (and (> (length c) 1) (char= (char c 0) #\Space) (char= (char c (1- (length c))) #\Space)
+                     (find #\Space c :test-not #'char=))
+            (setf c (subseq c 1 (1- (length c)))))
+          (%append-child *block* (%inl :code c))
+          (setf *pos* (+ p k))))))
 
 (defun %parse-inline ()
   (let ((c (%ipeek)))
@@ -481,26 +532,65 @@ wins) → the characters consumed, or 0."
                (%text (subseq *subject* *pos* end))
                (setf *pos* end)))))))
 
+(defun %flatten-inl (c)
+  "Replace container C by its source: a link or image by the text it was
+parsed from, emphasis by its delimiters around its children. → the first
+node put in C's place."
+  (if (member (inl-type c) '(:link :image))
+      (let ((tx (%inl :text (subseq *subject* (car (inl-src c)) (cdr (inl-src c))))))
+        (%insert-after c tx)
+        (%inl-unlink c)
+        tx)
+      (let ((open (%inl :text (inl-text c)))
+            (close (%inl :text (inl-text c))))
+        (%insert-after c open)
+        (let ((last open))
+          (loop for k = (inl-first c) then next
+                for next = (and k (inl-next k))
+                while k
+                do (%insert-after last k)
+                   (setf last k))
+          (%insert-after last close))
+        (%inl-unlink c)
+        open)))
+
+(defun %cap-nesting (root max)
+  "Containers (emphasis, links, images) nested deeper than MAX under ROOT are
+flattened to their source text, without recursion (#7)."
+  (let ((stack (list (cons root 0))))
+    (loop while stack
+          do (destructuring-bind (n . d) (pop stack)
+               (let ((c (inl-first n)))
+                 (loop while c
+                       do (cond ((not (member (inl-type c) '(:emph :strong :strike :link :image)))
+                                 (setf c (inl-next c)))
+                                ((< d max)
+                                 (push (cons c (1+ d)) stack)
+                                 (setf c (inl-next c)))
+                                (t (setf c (%flatten-inl c))))))))))
+
 (defun parse-inlines (string)
-  "STRING (block text) → an INL :root node holding its inlines."
+  "STRING (block text) → an INL :root node holding its inlines, nested at most
+*MAX-NESTING* deep."
   (let ((*subject* (trim-ws string))
         (*pos* 0) (*delims* nil) (*brackets* nil)
+        (*scan-cache* (list :cache)) (*backtick-runs* nil)
         (*block* (%inl :root)))
     (loop while (< *pos* (length *subject*)) do (%parse-inline))
     (%process-emphasis nil)
+    (%cap-nesting *block* *max-nesting*)
     *block*))
 
 ;;; INL tree → AST
 
-(defvar *footnote-order*)               ; labels in first-reference order
+(defvar *footnote-order*)               ; (labels-vector . label→number table), first-reference order               ; labels in first-reference order
 
 (defun %footnote-number (label)
-  (let* ((key (normalize-label label))
-         (k (position key *footnote-order* :test #'string=)))
-    (if k
-        (1+ k)
-        (progn (setf *footnote-order* (append *footnote-order* (list key)))
-               (length *footnote-order*)))))
+  (let ((key (normalize-label label)))
+    (destructuring-bind (order . numbers) *footnote-order*
+      (or (gethash key numbers)
+          (progn (vector-push-extend key order)
+            (setf (gethash key numbers) (fill-pointer order)))))))
 
 (defun %merge-text (items)
   "ITEMS with adjacent strings merged and empty strings dropped."

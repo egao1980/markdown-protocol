@@ -38,7 +38,7 @@ Some *emphasis* and [a link](https://example.com).")
 
 | Function | Result |
 |----------|--------|
-| `(parse-markdown string &key html titles extensions code-metadata)` | list of blocks |
+| `(parse-markdown string &key html titles extensions code-metadata max-nesting)` | list of blocks |
 | `(parse-markdown-document string &key …)` | `(values blocks open-fence)`: OPEN-FENCE is `(char . length)` when a top-level fenced code block runs unclosed to the end, for streaming readers |
 | `(write-markdown blocks &optional stream &key preserve-code-style)` | Markdown text that parses back to BLOCKS (with the same options); a string, or written to STREAM |
 
@@ -47,8 +47,9 @@ Some *emphasis* and [a link](https://example.com).")
 | `:html` | `nil` | `t`: raw HTML becomes `(:html-block string)` / `(:html string)`; `nil`: HTML is not recognised and stays text (markdown-it's `html: false`) |
 | `:titles` | `nil` | `t`: `(:link url inlines title)` / `(:image url alt title)` when a title is given; `nil`: titles are dropped |
 | `:extensions` | `(:table :strikethrough)` | any of `+gfm-extensions+` = `(:table :strikethrough :autolink :task-list :footnote)`; `()` = plain CommonMark |
+| `:max-nesting` | `*markdown-max-nesting*` = 100 | deepest block containers, and deepest emphasis / links inside one block; deeper ones stay source text (0.5.0) |
 
-The defaults keep the node shapes of 0.2.0, so existing consumers need no change; new node kinds appear only when asked for. A non-string signals `type-error`. Any string parses.
+The defaults keep the node shapes of 0.2.0, so existing consumers need no change; new node kinds appear only when asked for. A non-string signals `type-error`. Any string parses, in time linear in its length, into an AST no deeper than the nesting cap, so a recursive walk over it is safe (0.5.0). Link labels hold at most 999 characters and destinations at most 32 nested parentheses, as in cmark.
 
 ## AST
 
