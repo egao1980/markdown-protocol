@@ -40,9 +40,6 @@ the end of the text; returned by PARSE-MARKDOWN-DOCUMENT.")
 (defvar *last-line-length* 0)
 
 (defconstant +code-indent+ 4)
-(defconstant +max-nesting+ 100
-  "Container depth cap: deeper block starts are left as text.")
-
 (defun node-children (n) (reverse (node-kids n)))
 (defun node-last-child (n) (first (node-kids n)))
 
@@ -121,7 +118,10 @@ the end of the text; returned by PARSE-MARKDOWN-DOCUMENT.")
 
 (defun %unlink (n)
   (let ((p (node-parent n)))
-    (setf (node-kids p) (remove n (node-kids p)))))
+    ;; N is nearly always the newest child: pop it instead of a REMOVE (#6).
+    (if (eq n (first (node-kids p)))
+        (pop (node-kids p))
+        (setf (node-kids p) (remove n (node-kids p))))))
 
 (defun %close-unmatched-blocks ()
   (unless *all-closed*
@@ -143,13 +143,14 @@ the end of the text; returned by PARSE-MARKDOWN-DOCUMENT.")
 (defun %finalize-block (b)
   (case (node-type b)
     (:paragraph
-     (let ((s (node-string b)) (defs nil))
-       (loop while (and (plusp (length s)) (char= (char s 0) #\[))
-             do (let ((k (parse-reference s)))
+     (let ((s (node-string b)) (off 0) (defs nil))
+       (loop while (and (< off (length s)) (char= (char s off) #\[))
+             do (let ((k (parse-reference s off)))
                   (if (plusp k)
-                      (setf s (subseq s k) defs t)
+                      (setf off (+ off k) defs t)
                       (return))))
        (when defs
+         (setf s (subseq s off))
          (setf (node-lines b) (reverse (split-lines s)))
          (when (every #'whitespace-char-p s) (%unlink b)))))
     (:code-block
@@ -414,10 +415,12 @@ pipes, trimmed, \\| → |."
       (when level
         (%close-unmatched-blocks)
         ;; reference definitions at the paragraph start are not heading text
-        (let ((s (node-string container)) (k 0))
-          (loop while (and (plusp (length s)) (char= (char s 0) #\[)
-                           (plusp (setf k (parse-reference s))))
-                do (setf s (subseq s k)))
+        (let ((s (node-string container)) (off 0) (k 0))
+          (progn
+            (loop while (and (< off (length s)) (char= (char s off) #\[)
+                             (plusp (setf k (parse-reference s off))))
+                  do (incf off k))
+            (setf s (subseq s off)))
           (when (plusp (length (trim-ws s)))
             (let ((parent (node-parent container)))
               (%unlink container)
@@ -545,7 +548,7 @@ pipes, trimmed, \\| → |."
                              (%accepts-lines-p (node-type container)))))
       (loop until matched-leaf
             do (%find-next-nonspace)
-               (let ((res (and (< (%depth container) +max-nesting+)
+               (let ((res (and (< (%depth container) *max-nesting*)
                                (loop for start in +block-starts+
                                      for r = (funcall start container)
                                      when (member r '(1 2)) return r))))

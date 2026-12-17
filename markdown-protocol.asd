@@ -1,5 +1,5 @@
 (defsystem "markdown-protocol"
-  :version "0.4.0"
+  :version "0.5.0"
   :description "CommonMark 0.31.2 + GFM markdown parser and writer over a plain-list block / inline AST"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -26,7 +26,8 @@
                (:file "inline-test")
                (:file "document-test")
                (:file "feature-test")
-               (:file "spec-test"))
+               (:file "spec-test")
+               (:file "hostile-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

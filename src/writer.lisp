@@ -11,20 +11,23 @@
 
 ;;; Inlines
 
-(defun %line-start-escape-p (s i at-line-start)
-  "True when S[I] must be escaped because it starts a line."
-  (and at-line-start
+(defvar *escape-hash* nil "True while writing ATX heading text: every # in text is escaped.")
+
+(defun %line-start-escape-p (s i line-start)
+  "True when S[I] must be escaped because it starts a line. LINE-START: the
+line starts at S[0] and S[0..I) are digits."
+  (and line-start
        (let ((c (char s i)))
          (or (find c "#+-=>")
-             (and (find c ".)") (plusp i) (every #'digit-char-p (subseq s 0 i)))))))
+             (and (find c ".)") (plusp i))))))
 
 (defun %write-text (s out at-line-start &optional bang-before-bracket)
   "S escaped. BANG-BEFORE-BRACKET: a link follows, so a final ! is escaped."
-  (let ((n (length s)))
+  (let ((n (length s))
+        (digits t))                     ; S[0..I) are all digits (#8: no SUBSEQ per char)
     (dotimes (i n)
       (let ((c (char s i))
-            (line-start (and at-line-start
-                             (or (zerop i) (every #'digit-char-p (subseq s 0 i))))))
+            (line-start (and at-line-start digits)))
         (cond ((find c "\\`*[]<&~|!")
                (if (and (char= c #\!) (not (eql (%char-at s (1+ i)) #\[))
                         (not (and bang-before-bracket (= i (1- n)))))
@@ -37,9 +40,11 @@
               ((or (char= c #\Newline) (char= c #\Return)
                    (and line-start (zerop i) (space-or-tab-p c)))
                (format out "&#~D;" (char-code c)))
-              ((%line-start-escape-p s i line-start)
+              ((or (%line-start-escape-p s i line-start)
+                   (and *escape-hash* (char= c #\#)))
                (write-char #\\ out) (write-char c out))
-              (t (write-char c out)))))))
+              (t (write-char c out)))
+        (setf digits (and digits (digit-char-p c)))))))
 
 (defun %backtick-run-max (s ch)
   (let ((best 0) (run 0))
@@ -69,9 +74,13 @@
           (find-if (lambda (c) (or (<= (char-code c) 32) (find c "<>"))) url)
           (/= (count #\( url) (count #\) url)))
       (progn (write-char #\< out)
-             (loop for c across url
-                   do (when (find c "<>\\&") (write-char #\\ out)) (write-char c out))
-             (write-char #\> out))
+        (loop for c across url
+              do (cond ((member c '(#\Newline #\Return))
+                        ;; no line ending inside <...>; an entity decodes to it
+                        (format out "&#~D;" (char-code c)))
+                       (t (when (find c "<>\\&") (write-char #\\ out))
+                          (write-char c out))))
+        (write-char #\> out))
       (loop for c across url
             do (when (find c "()\\&") (write-char #\\ out)) (write-char c out))))
 
@@ -170,26 +179,47 @@ empty later lines get EMPTY trimmed."
       (dolist (l lines) (write-string l out) (terpri out))
       (write-string fence out))))
 
-(defun %has-soft-break-p (inlines)
+(defun %has-break-p (inlines)
+  "True when INLINES hold a soft or hard line break, at any depth."
   (some (lambda (x)
           (and (consp x)
-               (or (eq (first x) :soft-break)
-                   (and (member (first x) '(:emph :strong :strike)) (%has-soft-break-p (second x)))
-                   (and (member (first x) '(:link :image)) (%has-soft-break-p (third x))))))
+               (or (member (first x) '(:soft-break :hard-break))
+                   (and (member (first x) '(:emph :strong :strike)) (%has-break-p (second x)))
+                   (and (member (first x) '(:link :image)) (%has-break-p (third x))))))
         inlines))
 
+(defun %drop-hard-breaks (inlines)
+  "INLINES without hard breaks: an ATX heading has no way to write one."
+  (loop for x in inlines
+        unless (equal x '(:hard-break))
+          collect (cond ((atom x) x)
+                        ((member (first x) '(:emph :strong :strike))
+                         (list (first x) (%drop-hard-breaks (second x))))
+                        ((member (first x) '(:link :image))
+                         (list* (first x) (second x) (%drop-hard-breaks (third x)) (cdddr x)))
+                        (t x))))
+
 (defun %write-heading (level inlines)
-  (if (and (<= level 2) (%has-soft-break-p inlines))
+  "Setext when a level 1-2 heading holds a line break (a hard break included,
+#8); else ATX, with # escaped in text only, never in code spans (#8)."
+  (if (and (<= level 2) (%has-break-p inlines))
       (format nil "~A~%~A" (%inline-string inlines)
               (make-string 3 :initial-element (if (= level 1) #\= #\-)))
-      (let ((text (%inline-string (substitute "" '(:hard-break) inlines :test #'equal)
-                                  :at-line-start nil)))
+      (let ((text (let ((*escape-hash* t))
+                    (%inline-string (%drop-hard-breaks inlines) :at-line-start nil))))
         (format nil "~A~@[ ~A~]" (make-string level :initial-element #\#)
-                (and (plusp (length text))
-                     (with-output-to-string (out)
-                       (loop for c across text
-                             do (when (char= c #\#) (write-char #\\ out))
-                                (write-char c out))))))))
+                (and (plusp (length text)) text)))))
+
+(defun %write-paragraph (inlines)
+  "A paragraph whose first line would start an HTML block (it begins with
+inline HTML) gets an unused link reference definition line first: the HTML
+line then continues that paragraph, as it did in the source (#8). The writer
+never writes reference links, so the definition changes nothing."
+  (let ((text (%inline-string inlines)))
+    (if (and (consp (first inlines)) (eq (first (first inlines)) :html)
+             (%html-block-start (subseq text 0 (position #\Newline text)) 0))
+        (format nil "[_]: _~%~A" text)
+        text)))
 
 (defun %write-table (aligns header rows)
   (let ((*in-table* t))
@@ -214,13 +244,16 @@ empty later lines get EMPTY trimmed."
 
 (defun %write-block (b prev &optional before-indented-code)
   (ecase (first b)
-    (:paragraph (%inline-string (second b)))
+    (:paragraph (%write-paragraph (second b)))
     (:heading (%write-heading (second b) (third b)))
     (:thematic-break "***")
     (:code-block (destructuring-bind (lang lines &key info style) (rest b)
                    (if (and *preserve-code-style* (eq style :indented))
                        (format nil "~{    ~A~^~%~}" lines)
-                       (%write-code-block (or info lang) lines))))
+                       (%write-code-block (or info
+                                              ;; an empty language came from a blank info string
+                                              (if (equal lang "") " " lang))
+                                          lines))))
     (:html-block (second b))
     (:block-quote (%prefix-lines (%write-blocks (second b) nil) "> " "> " ">"))
     (:bullet-list

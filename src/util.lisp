@@ -127,3 +127,11 @@ Unicode case folded."
     (and (<= e (length s)) (string-equal prefix s :start2 i :end2 e))))
 
 (defun %char-at (s i) (and (< -1 i (length s)) (char s i)))
+
+(defvar *markdown-max-nesting* 100
+  "Default of PARSE-MARKDOWN's :MAX-NESTING: the deepest block containers and,
+separately, the deepest inline emphasis / links in one block. Deeper block
+starts and inline delimiters are left as text, so no parse or walk over the
+result runs out of stack.")
+
+(defvar *max-nesting* 100 "The cap for the parse running now.")
