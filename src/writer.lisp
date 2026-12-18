@@ -21,14 +21,19 @@ line starts at S[0] and S[0..I) are digits."
          (or (find c "#+-=>")
              (and (find c ".)") (plusp i))))))
 
-(defun %write-text (s out at-line-start &optional bang-before-bracket)
+(defun %write-text (s out at-line-start &key bang-before-bracket protect-first protect-last)
   "S escaped. BANG-BEFORE-BRACKET: a link follows, so a final ! is escaped."
   (let ((n (length s))
         (digits t))                     ; S[0..I) are all digits (#8: no SUBSEQ per char)
     (dotimes (i n)
       (let ((c (char s i))
             (line-start (and at-line-start digits)))
-        (cond ((find c "\\`*[]<&~|!")
+        (cond ((and (or (and protect-first (zerop i))
+                        (and protect-last (= i (1- n))))
+                    (not (unicode-punctuation-p c))
+                    (not (unicode-whitespace-p c)))
+               (format out "&#~D;" (char-code c)))
+              ((find c "\\`*[]<&~|!")
                (if (and (char= c #\!) (not (eql (%char-at s (1+ i)) #\[))
                         (not (and bang-before-bracket (= i (1- n)))))
                    (write-char c out)
@@ -90,51 +95,81 @@ line starts at S[0] and S[0..I) are digits."
         do (when (find c "\"\\&") (write-char #\\ out)) (write-char c out))
   (write-char #\" out))
 
-(defun %delim-for (kind parent sole prev-char)
-  "* (or **, ~~) unless that would merge with the enclosing delimiter (emph as
-the sole child of * emphasis) or a preceding one; then _ (or __)."
-  (let ((ch (if (and (not (eq kind :strike))
-                     (or (and sole (eq kind :emph) (eql (cdr parent) #\*))
-                         (eql prev-char #\*)))
-                #\_
-                (if (eq kind :strike) #\~ #\*))))
-    (values (make-string (if (eq kind :emph) 1 2) :initial-element ch) ch)))
+(defun %delim-for (kind parent previous)
+  "Alternate emphasis markers so adjacent or nested runs stay separate."
+  (case kind
+    (:strike #\~)
+    ((:emph :strong) (if (or (eql parent #\*) (eql previous #\*)) #\_ #\*))))
 
-(defun %write-inlines (inlines out &key (at-line-start t) parent)
-  "PARENT: (kind . delimiter char) of the enclosing emphasis.
-→ true when the output ends at a line start."
-  (let ((prev-char nil) (sole (null (rest inlines))))
-    (loop for (x . more) on inlines
-          do (if (stringp x)
-                 (progn (%write-text x out at-line-start
-                                     (and more (consp (first more))
-                                          (member (first (first more)) '(:link :footnote-ref))))
-                        (setf at-line-start nil prev-char nil))
-                 (ecase (first x)
-                   ((:emph :strong :strike)
-                    (multiple-value-bind (d ch)
-                        (%delim-for (first x) parent sole prev-char)
-                      (write-string d out)
-                      (%write-inlines (second x) out :at-line-start nil :parent (cons (first x) ch))
-                      (write-string d out)
-                      (setf at-line-start nil prev-char ch)))
-                   (:code (%write-code-span (second x) out) (setf at-line-start nil prev-char nil))
-                   (:html (write-string (second x) out) (setf at-line-start nil prev-char nil))
-                   (:soft-break (terpri out) (setf at-line-start t prev-char nil))
-                   (:hard-break (write-char #\\ out) (terpri out) (setf at-line-start t prev-char nil))
-                   (:checkbox (write-string (if (second x) "[x] " "[ ] ") out)
-                    (setf at-line-start nil prev-char nil))
-                   (:footnote-ref (format out "[^~A]" (second x)) (setf at-line-start nil prev-char nil))
-                   ((:link :image)
-                    (destructuring-bind (url inner &optional title) (rest x)
-                      (write-string (if (eq (first x) :image) "![" "[") out)
-                      (%write-inlines inner out :at-line-start nil)
-                      (write-string "](" out)
-                      (%write-destination url out)
-                      (when title (%write-title title out))
-                      (write-char #\) out)
-                      (setf at-line-start nil prev-char nil))))))
-    at-line-start))
+(defun %protect-flank-p (node delimiter side)
+  "A punctuation edge inside emphasis needs punctuation outside, too.
+Write a neighboring word character as a reference, whose & or ; supplies
+that punctuation. Underscores also need this between words."
+  (when delimiter
+    (let ((edge (if (eq side :start) (first (second node)) (car (last (second node))))))
+      (or (char= delimiter #\_)
+          (not (stringp edge))
+          (zerop (length edge))
+          (let ((ch (char edge (if (eq side :start) 0 (1- (length edge))))))
+            (or (unicode-punctuation-p ch) (unicode-whitespace-p ch)))))))
+
+(defun %merge-opening-p (node width run more)
+  "Keep a triple opener together. Splitting it into alternating runs can
+make the last marker close the first. A sole strong child also combines
+with its parent, as in ***text***."
+  (let ((kind (first node))
+        (child (first (second node))))
+    (if more
+        (or (= (+ run width) 3)
+            (and (eq kind :emph) (consp child) (eq (first child) :emph)))
+        (eq kind :strong))))
+
+(defun %write-inlines (inlines out &key (at-line-start t) parent (run 0))
+  "Write INLINES inside the PARENT delimiter, returning true at a line start."
+  (loop with previous and previous-marker
+        for (x . more) on inlines
+        for kind = (if (stringp x) :text (first x))
+        for next = (first more)
+        for next-kind = (and (consp next) (first next))
+        for width = (if (eq kind :emph) 1 2)
+        for merge = (and (null previous) (member parent '(#\* #\_))
+                         (member kind '(:emph :strong))
+                         (%merge-opening-p x width run more))
+        for marker = (if merge parent (%delim-for kind parent previous-marker))
+        do (ecase kind
+             (:text
+              (%write-text x out at-line-start
+                           :bang-before-bracket (member next-kind '(:link :footnote-ref))
+                           :protect-first (%protect-flank-p previous previous-marker :end)
+                           :protect-last (%protect-flank-p next (%delim-for next-kind parent nil) :start)))
+             ((:emph :strong :strike)
+              (let ((delim (make-string width :initial-element marker)))
+                (write-string delim out)
+                (%write-inlines (second x) out :at-line-start nil :parent marker
+                                               :run (if merge (+ run width) width))
+                (write-string delim out)))
+             (:code (%write-code-span (second x) out))
+             (:html
+              ;; Four spaces continue the paragraph without opening an HTML block.
+              (when (and previous at-line-start (%html-block-start (second x) 0))
+                (write-string "    " out))
+              (write-string (second x) out))
+             (:soft-break (terpri out))
+             (:hard-break (write-char #\\ out) (terpri out))
+             (:checkbox (write-string (if (second x) "[x] " "[ ] ") out))
+             (:footnote-ref (format out "[^~A]" (second x)))
+             ((:link :image)
+              (destructuring-bind (url inner &optional title) (rest x)
+                (write-string (if (eq kind :image) "![" "[") out)
+                (%write-inlines inner out :at-line-start nil)
+                (write-string "](" out)
+                (%write-destination url out)
+                (when title (%write-title title out))
+                (write-char #\) out))))
+           (setf previous x
+                 previous-marker marker
+                 at-line-start (member kind '(:soft-break :hard-break))))
+  at-line-start)
 
 (defun %inline-string (inlines &rest keys)
   (with-output-to-string (out) (apply #'%write-inlines inlines out keys)))
@@ -237,10 +272,14 @@ never writes reference links, so the definition changes nothing."
                 for m = (if (and before-indented-code (null more))
                             (concatenate 'string marker "   ")
                             marker)
-                collect (let ((body (%write-blocks item tight)))
-                          (if (zerop (length body))
-                              (string-right-trim " " m)
-                              (%prefix-lines body m (make-string (length m) :initial-element #\Space) ""))))))
+                collect (let* ((body (%write-blocks item tight))
+                               (indent (make-string (length m) :initial-element #\Space)))
+                          (cond ((zerop (length body)) (string-right-trim " " m))
+                                ;; After a marker, spaces would become part of its padding.
+                                ((and (eq (caar item) :html-block) (space-or-tab-p (char body 0)))
+                                 (format nil "~A~%~A" (string-right-trim " " m)
+                                         (%prefix-lines body indent indent "")))
+                                (t (%prefix-lines body m indent "")))))))
 
 (defun %write-block (b prev &optional before-indented-code)
   (ecase (first b)

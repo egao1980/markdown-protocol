@@ -1,5 +1,5 @@
 (defsystem "markdown-protocol"
-  :version "0.5.0"
+  :version "0.5.1"
   :description "CommonMark 0.31.2 + GFM markdown parser and writer over a plain-list block / inline AST"
   :author "Nikolai Matiushev"
   :license "MIT"

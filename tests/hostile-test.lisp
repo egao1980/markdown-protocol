@@ -126,7 +126,16 @@ that starts with inline HTML."
     (ok (round-trip (format nil "\\~%_  ~%===~%")) "(b) hard break in a setext heading")
     (ok (round-trip (format nil "a  ~%b~%---~%")) "(b) hard break mid heading")
     (ok (round-trip (format nil "~%[a]: b~%~C</b>" #\Tab) :html t) "(c) paragraph starting with </b>")
-    (ok (round-trip (format nil "- [a]: b~%  <b>~%") :html t) "(c) the same in a list item")))
+    (ok (round-trip (format nil "- [a]: b~%  <b>~%") :html t) "(c) the same in a list item")
+    (ok (round-trip (format nil "*</b>>*www.x.y#&amp;    ~C```***|" #\Tab))
+        "nested emphasis next to escaped punctuation")
+    (ok (round-trip "***>www.x.y|)x@y.z***1." :extensions md:+gfm-extensions+)
+        "GFM autolink before a closing delimiter")
+    (ok (round-trip (format nil "&#10;www.x.y#~%~C<!-->&amp;" #\Tab) :html t)
+        "inline HTML after a soft break")
+    (ok (round-trip "***#*<!--></b>*)***") "three nested openers")
+    (ok (round-trip (format nil "1.~%~C<!-->|" #\Tab) :html t)
+        "leading space in a list item's HTML block")))
 
 (deftest writer-text-escape-is-linear
   (flet ((write-time (n)
