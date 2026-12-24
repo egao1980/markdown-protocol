@@ -16,7 +16,8 @@
   :in-order-to ((test-op (test-op "markdown-protocol/tests"))))
 
 (defsystem "markdown-protocol/tests"
-  :depends-on ("markdown-protocol" "rove" "json-protocol" "json-backend-jzon"
+  :depends-on ("markdown-protocol" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2")
+               "json-protocol" "json-backend-jzon"
                "encoding-protocol")
   :pathname "tests"
   :serial t
