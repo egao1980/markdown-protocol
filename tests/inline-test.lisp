@@ -82,3 +82,39 @@
   (ok (equal '("a" (:hard-break) "b") (pi* (format nil "a   ~%b"))))
   (ok (equal '("a" (:soft-break) "b") (pi* (format nil "a ~%b"))) "one space is soft")
   (ok (equal '((:emph ("a" (:soft-break) "b"))) (pi* (format nil "*a~%b*"))) "emphasis spans lines"))
+
+(deftest-parametrize labels-match-by-unicode-case-folding
+    ((label definition)
+     ;; code points: the same on a Lisp that reads this file in another encoding
+     ('(#x391 #x3A9) '(#x3B1 #x3C9))      ; Greek
+     ('(#x1E9E) '(#x53 #x53))             ; capital sharp s, SS
+     ('(#x3A3) '(#x3C2))                  ; sigma, final sigma
+     ('(#x416) '(#x436))                  ; Cyrillic
+     ('(#x10400) '(#x10428)))             ; Deseret, beyond the BMP
+  (flet ((text (codes)
+           (format nil "~{~A~}" (loop for code in codes
+                                      collect (if (< code char-code-limit)
+                                                  (code-char code)
+                                                  (unicode-protocol:code-point-string code))))))
+    (ok (equal (list (list :paragraph (list (list :link "/u" (list (text label))))))
+               (md:parse-markdown (format nil "[~A]~%~%[~A]: /u~%" (text label) (text definition)))))))
+
+(deftest only-ascii-digits-are-digits
+  (let ((one (string (code-char #x661))))   ; Arabic-Indic digit one
+    (flet ((text (s) (concatenate 'string one s)))
+      (ok (equal (list (list :paragraph (list (text ". a")))) (md:parse-markdown (text ". a")))
+          "no list marker")
+      (ok (equal (list (format nil "&#~A;" one)) (pi* (format nil "&#~A;" one)))
+          "no character reference")
+      (ok (equal (text ". a") (string-right-trim '(#\Newline)
+                                                 (md:write-markdown
+                                                  (list (list :paragraph (list (text ". a")))))))
+          "the writer escapes nothing"))))
+
+(deftest a-lone-surrogate-parses
+  (let ((lone (string (code-char #xD800))))
+    (ok (equal (list (list :paragraph (list (list :link "/u" (list (concatenate 'string "A" lone "B"))))))
+               (md:parse-markdown (format nil "[A~AB]~%~%[a~Ab]: /u~%" lone lone)))
+        "in a link label, whose other letters are still folded")
+    (ok (equal (list (list :emph (list (concatenate 'string lone "a" lone)))) (pi* (format nil "*~Aa~A*" lone lone)))
+        "next to an emphasis delimiter")))

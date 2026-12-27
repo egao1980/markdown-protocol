@@ -1,6 +1,6 @@
 # markdown-protocol
 
-A CommonMark 0.31.2 markdown parser and writer for [cl-stack](https://github.com/egao1980/cl-stack), with the GFM extensions (tables, strikethrough, autolinks, task lists, footnotes). It returns a plain-list AST of blocks and inlines that compares with `EQUAL`, and writes that AST back to Markdown. It has no dependencies.
+A CommonMark 0.31.2 markdown parser and writer for [cl-stack](https://github.com/egao1980/cl-stack), with the GFM extensions (tables, strikethrough, autolinks, task lists, footnotes). It returns a plain-list AST of blocks and inlines that compares with `EQUAL`, and writes that AST back to Markdown. Link labels match by Unicode case folding and emphasis looks at Unicode punctuation, both through [`unicode-protocol`](https://github.com/egao1980/unicode-protocol) with the best backend for the Lisp (0.6.0), so every Lisp gives the same result.
 
 Brief: [`cl-stack/docs/capabilities/markdown.md`](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/markdown.md).
 

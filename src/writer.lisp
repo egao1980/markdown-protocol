@@ -49,7 +49,7 @@ line starts at S[0] and S[0..I) are digits."
                    (and *escape-hash* (char= c #\#)))
                (write-char #\\ out) (write-char c out))
               (t (write-char c out)))
-        (setf digits (and digits (digit-char-p c)))))))
+        (setf digits (and digits (ascii-digit-p c)))))))
 
 (defun %backtick-run-max (s ch)
   (let ((best 0) (run 0))
