@@ -30,20 +30,27 @@
 (defun ascii-punctuation-p (ch)
   (and ch (find ch "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")))
 
+(defun %surrogate-p (ch) (<= #xD800 (char-code ch) #xDFFF))
+
 (defun unicode-punctuation-p (ch)
-  "ASCII punctuation or a Unicode P* / S* character."
+  "ASCII punctuation or a Unicode P* / S* character. A surrogate has no category
+of its own: it is none."
   (and ch
        (or (ascii-punctuation-p ch)
            (and (> (char-code ch) 127)
-                #+sbcl (member (sb-unicode:general-category ch)
-                               '(:pc :pd :ps :pe :pi :pf :po :sm :sc :sk :so))
-                #-sbcl nil))))
+                (not (%surrogate-p ch))
+                (member (unicode-protocol:general-category ch)
+                        '(:pc :pd :ps :pe :pi :pf :po :sm :sc :sk :so))))))
 
 (defun ascii-alnum-p (ch)
   (and ch (< (char-code ch) 128) (alphanumericp ch)))
 
 (defun ascii-letter-p (ch)
   (and ch (< (char-code ch) 128) (alpha-char-p ch)))
+
+(defun ascii-digit-p (ch &optional (radix 10))
+  "DIGIT-CHAR-P takes other scripts' digits too, on some Lisps."
+  (and ch (< (char-code ch) 128) (digit-char-p ch radix)))
 
 ;;; Entities
 
@@ -62,7 +69,7 @@
       (if (char= (char s (1+ i)) #\#)
           (let* ((hex (and (< (+ i 2) n) (char-equal (char s (+ i 2)) #\x)))
                  (start (+ i (if hex 3 2)))
-                 (end (or (position-if-not (lambda (c) (digit-char-p c (if hex 16 10))) s :start start) n)))
+                 (end (or (position-if-not (lambda (c) (ascii-digit-p c (if hex 16 10))) s :start start) n)))
             (when (and (< start end) (<= (- end start) (if hex 6 7))
                        (< end n) (char= (char s end) #\;))
               (values (%code-point-string (parse-integer s :start start :end end :radix (if hex 16 10)))
@@ -89,6 +96,22 @@
                                   (progn (write-char ch out) (incf i)))))
                            (t (write-char ch out) (incf i)))))))))
 
+(defun %fold-case (s)
+  "S case folded. Any text parses, so where S has a lone surrogate, which
+unicode-protocol refuses, the surrogates stay as they are."
+  (handler-case (unicode-protocol:casefold s)
+    (unicode-protocol:unicode-invalid-code-point ()
+      (with-output-to-string (out)
+        (loop with i = 0
+              while (< i (length s))
+              do (let* ((surrogate (%surrogate-p (char s i)))
+                        (end (or (position-if (lambda (c) (not (eq surrogate (%surrogate-p c))))
+                                              s :start i)
+                                 (length s)))
+                        (run (subseq s i end)))
+                   (write-string (if surrogate run (unicode-protocol:casefold run)) out)
+                   (setf i end)))))))
+
 (defun normalize-label (s)
   "A reference label for matching: trimmed, inner whitespace collapsed,
 Unicode case folded."
@@ -100,8 +123,7 @@ Unicode case folded."
                                     (progn (when space (write-char #\Space out))
                                            (setf space nil started t)
                                            (write-char ch out))))))))
-    #+sbcl (sb-unicode:casefold collapsed)
-    #-sbcl (string-upcase (string-downcase collapsed))))
+    (%fold-case collapsed)))
 
 (defun trim-ws (s)
   (string-trim '(#\Space #\Tab #\Newline #\Return #\Page) s))

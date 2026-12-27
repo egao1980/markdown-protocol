@@ -16,16 +16,18 @@ run does not count as a quadratic step."
                    (/ (- (get-internal-real-time) t0) internal-time-units-per-second))))
 
 (defun %linear-p (make n options)
-  "MAKE (n → markdown) parsed at N and 8N: the larger one takes at most 20x
-(quadratic would be 64x), plus 50 ms for timer noise. → (values ok t1 t8)."
+  "MAKE (n → markdown) parsed at N and 8N: the time grows at most 2.5 times as
+much as the text does (for a text 8 times as long 20x, quadratic would be 64x),
+plus 50 ms for timer noise. → (values ok t1 t8)."
   (let* ((small (funcall make n))
          (large (funcall make (* 8 n)))
          (t1 (%seconds (lambda () (apply #'md:parse-markdown small options))))
          (t8 (%seconds (lambda () (apply #'md:parse-markdown large options)))))
-    (values (< t8 (+ 1/20 (* 20 t1))) t1 t8)))
+    (values (< t8 (+ 1/20 (* 5/2 (/ (length large) (length small)) t1))) t1 t8)))
 
 (defun %backtick-runs (n)
-  "Backtick runs of length 1..N, separated by a."
+  "Backtick runs of length 1..N, separated by a: about N²/2 characters, so 8N is
+64 times the text of N."
   (with-output-to-string (o)
     (loop for k from 1 to n
           do (write-string (make-string k :initial-element #\`) o)

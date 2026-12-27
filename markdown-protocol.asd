@@ -1,8 +1,10 @@
 (defsystem "markdown-protocol"
-  :version "0.5.1"
+  :version "0.6.0"
   :description "CommonMark 0.31.2 + GFM markdown parser and writer over a plain-list block / inline AST"
   :author "Nikolai Matiushev"
   :license "MIT"
+  ;; case folding of link labels, punctuation around emphasis (#12)
+  :depends-on ((:version "unicode-protocol" "0.2.1") (:version "cl-stack-unicode" "0.1.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
